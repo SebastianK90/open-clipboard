@@ -1,5 +1,6 @@
-//! GIPHY: trending GIFs, search and trending search terms, with the user's own API key.
-//! Docs: https://developers.giphy.com/docs/api/endpoint/
+//! GIF providers: trending GIFs, search and trending search terms, with the user's own API key.
+//! GIPHY: https://developers.giphy.com/docs/api/endpoint/
+//! KLIPY: https://docs.klipy.com/gifs-api (trending terms via its Tenor-compatible v2 API)
 use iced::widget::image::Handle;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -36,15 +37,18 @@ impl Anim {
     }
 }
 
-/// API host; tests point it at a local mock server.
-fn base() -> String {
-    std::env::var("OC_GIPHY_BASE").unwrap_or_else(|_| "https://api.giphy.com".into())
+/// API host per provider ("giphy" / "klipy"); tests point it at a local mock server.
+fn base(provider: &str) -> String {
+    match provider {
+        "klipy" => std::env::var("OC_KLIPY_BASE").unwrap_or_else(|_| "https://api.klipy.com".into()),
+        _ => std::env::var("OC_GIPHY_BASE").unwrap_or_else(|_| "https://api.giphy.com".into()),
+    }
 }
 
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
-        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20)));
+        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false);
         // Windows: the system TLS (SChannel) and its certificate store keep the exe small.
         // Without PlatformVerifier ureq expects its own roots and every request fails.
         #[cfg(windows)]
@@ -54,23 +58,51 @@ fn agent() -> &'static ureq::Agent {
 }
 
 fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, String> {
-    match req.call() {
-        Ok(mut r) => r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string()),
-        Err(ureq::Error::StatusCode(401 | 403)) => Err(crate::i18n::t("GIPHY lehnt den API-Key ab (Einstellungen prüfen).", "GIPHY rejected the API key (check Settings).").into()),
-        Err(ureq::Error::StatusCode(429)) => Err(crate::i18n::t("GIPHY-Limit erreicht, später nochmal versuchen.", "GIPHY rate limit reached, try again later.").into()),
-        Err(e) => Err(e.to_string()),
+    let mut r = req.call().map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    if (200..300).contains(&status) {
+        return Ok(body);
     }
+    Err(api_error(status, &body))
+}
+
+/// The provider's own error text (KLIPY answers a bad key with 404 + "The provided API key is invalid.").
+fn api_error(status: u16, body: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let msg = v["errors"]["message"][0].as_str().or_else(|| v["meta"]["msg"].as_str()).or_else(|| v["message"].as_str());
+    let hint = match status {
+        401 | 403 => crate::i18n::t("API-Key in den Einstellungen prüfen.", "Check the API key in Settings."),
+        404 if msg.is_some_and(|m| m.contains("key")) => crate::i18n::t("API-Key in den Einstellungen prüfen.", "Check the API key in Settings."),
+        429 => crate::i18n::t("Limit des Anbieters erreicht, später nochmal versuchen.", "Provider rate limit reached, try again later."),
+        _ => "",
+    };
+    format!("HTTP {status}: {} {hint}", msg.unwrap_or("")).replace("  ", " ").trim().to_string()
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
-/// Trending GIFs, or search results for `query`.
-pub async fn gifs(key: String, query: Option<String>, lang: &'static str) -> Result<Vec<Gif>, String> {
+/// Trending GIFs, or search results for `query`. `lang` is "de" or "en".
+pub async fn gifs(provider: &'static str, key: String, query: Option<String>, lang: &'static str) -> Result<Vec<Gif>, String> {
     blocking(move || {
         let path = if query.is_some() { "search" } else { "trending" };
-        let mut req = agent().get(format!("{}/v1/gifs/{path}", base())).query("api_key", &key).query("limit", "36").query("rating", "pg-13");
+        if provider == "klipy" {
+            // The key is part of the path: percent-encode anything but unreserved characters.
+            let key: String = key.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+            let mut req = agent()
+                .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
+                .query("per_page", "36")
+                .query("locale", if lang == "de" { "de" } else { "us" })
+                .query("content_filter", "medium")
+                .query("format_filter", "gif");
+            if let Some(q) = &query {
+                req = req.query("q", q);
+            }
+            return parse_klipy(&fetch(req)?);
+        }
+        let mut req = agent().get(format!("{}/v1/gifs/{path}", base(provider))).query("api_key", &key).query("limit", "36").query("rating", "pg-13");
         if let Some(q) = &query {
             req = req.query("q", q).query("lang", lang);
         }
@@ -79,21 +111,52 @@ pub async fn gifs(key: String, query: Option<String>, lang: &'static str) -> Res
     .await
 }
 
-/// The "Trending now" search terms (GIPHY returns 20, the panel shows 4).
-pub async fn trending_terms(key: String) -> Result<Vec<String>, String> {
+/// The "Trending now" search terms (the panel shows 4).
+pub async fn trending_terms(provider: &'static str, key: String, lang: &'static str) -> Result<Vec<String>, String> {
     blocking(move || {
-        let body = fetch(agent().get(format!("{}/v1/trending/searches", base())).query("api_key", &key))?;
-        let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-        Ok(v["data"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).take(4).collect())
+        let (req, field) = if provider == "klipy" {
+            let locale = if lang == "de" { "de_DE" } else { "en_US" };
+            (agent().get(format!("{}/v2/trending_terms", base(provider))).query("key", &key).query("locale", locale).query("limit", "4"), "results")
+        } else {
+            (agent().get(format!("{}/v1/trending/searches", base(provider))).query("api_key", &key), "data")
+        };
+        let v: serde_json::Value = serde_json::from_slice(&fetch(req)?).map_err(|e| e.to_string())?;
+        Ok(v[field].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).take(4).collect())
     })
     .await
+}
+
+fn http_url(x: &serde_json::Value) -> Option<String> {
+    x["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(str::to_owned)
+}
+
+/// KLIPY: data.data[] with file.{hd,md,sm,xs}.gif; ads (type "ad") have no file and are skipped.
+fn parse_klipy(body: &[u8]) -> Result<Vec<Gif>, String> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    Ok(v["data"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let f = &g["file"];
+            let p = &f["sm"]["gif"];
+            let id = g["id"].as_u64().map(|n| n.to_string()).or_else(|| g["id"].as_str().map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect()))?;
+            Some(Gif {
+                id: format!("k{id}"),
+                preview: http_url(p)?,
+                full: http_url(&f["md"]["gif"]).or_else(|| http_url(&f["hd"]["gif"])).or_else(|| http_url(p))?,
+                width: p["width"].as_u64().filter(|n| *n > 0)? as u32,
+                height: p["height"].as_u64().filter(|n| *n > 0)? as u32,
+            })
+        })
+        .collect())
 }
 
 fn parse_gifs(body: &[u8]) -> Result<Vec<Gif>, String> {
     let v: serde_json::Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
     // GIPHY sends sizes as strings ("100").
     let num = |x: &serde_json::Value| x.as_str().and_then(|s| s.parse().ok()).or_else(|| x.as_u64().map(|n| n as u32)).filter(|n| *n > 0);
-    let url = |x: &serde_json::Value| x["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(str::to_owned);
+    let url = http_url;
     Ok(v["data"]
         .as_array()
         .into_iter()
@@ -169,6 +232,27 @@ mod tests {
         assert!(g[0].full.ends_with("downsized.gif"));
         assert_eq!(g[1].id, "evil");
         assert!(g[1].full.ends_with("o.gif"));
+    }
+
+    #[test]
+    fn shows_provider_error_text() {
+        let e = super::api_error(404, br#"{"result":false,"errors":{"message":["The provided API key is invalid."]}}"#);
+        assert!(e.starts_with("HTTP 404: The provided API key is invalid."), "{e}");
+        assert_eq!(super::api_error(500, b"oops"), "HTTP 500:");
+    }
+
+    #[test]
+    fn parses_klipy_response() {
+        let body = br#"{"result":true,"data":{"data":[
+            {"id":8041071659142944,"type":"gif","file":{
+              "md":{"gif":{"url":"https://static.klipy.com/a/md.gif","width":498,"height":498}},
+              "sm":{"gif":{"url":"https://static.klipy.com/a/sm.gif","width":220,"height":110}}}},
+            {"id":1,"type":"ad","content":"<html></html>"}
+        ],"current_page":1,"has_next":true}}"#;
+        let g = super::parse_klipy(body).unwrap();
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].id.as_str(), g[0].width, g[0].height), ("k8041071659142944", 220, 110));
+        assert!(g[0].full.ends_with("md.gif") && g[0].preview.ends_with("sm.gif"));
     }
 
     #[test]

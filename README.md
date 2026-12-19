@@ -17,7 +17,8 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 - Password managers are respected (KeePass & co. mark secrets; they never enter the history).
 - **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
 - **GIFs from GIPHY** (third tab, like Win+.): trending GIFs, the four "trending now" search terms, search, recently used. Needs your own free API key from [developers.giphy.com](https://developers.giphy.com/); without one the tab links to the settings. A picked GIF is downloaded to the cache folder and pasted as a file (Wayland also offers it as `image/gif`). Powered by GIPHY.
-- **GIF provider settings**: choose GIPHY or KLIPY (KLIPY search is not built yet) and store an API key for each. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`.
+- **GIFs from KLIPY** work the same way when KLIPY is the chosen provider (own key from [partner.klipy.com](https://partner.klipy.com/api-keys); search box reads "Search KLIPY" as KLIPY requires).
+- **GIF provider settings**: choose GIPHY or KLIPY and store an API key for each. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`.
 
 Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
 
