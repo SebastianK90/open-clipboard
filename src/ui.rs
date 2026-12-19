@@ -86,6 +86,8 @@ pub enum Message {
     CatWheel(f32),
     CatScrolled(f32, f32),
     CatStep(f32),
+    /// Picker list scrolled: (offset, max offset).
+    ListScrolled(f32, f32),
     GifProvider(&'static str),
     GifKeyInput(String),
     GifKeySave,
@@ -124,6 +126,10 @@ pub struct App {
     mods: Modifiers,
     menu: Option<u64>,
     cat_scroll: (f32, f32),
+    /// Offsets (list, category bar) still to be restored in a freshly opened window. Until the
+    /// scrollable reports them, its reports (0 from the first frame) are not stored.
+    list_restore: Option<f32>,
+    cat_restore: Option<f32>,
     /// System light/dark mode and accent colour, read again on every opening.
     look: crate::system::Look,
     /// Typed but not yet saved API keys, and whether a key is stored, per GIF provider.
@@ -194,6 +200,8 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         mods: Modifiers::default(),
         menu: None,
         cat_scroll: (0.0, 0.0),
+        list_restore: None,
+        cat_restore: None,
         look: crate::system::look(),
     };
     (app, Task::batch(thumbs))
@@ -233,6 +241,21 @@ fn kind_of(tab: Tab) -> Kind {
         Tab::Kaomoji => Kind::Kaomoji,
         Tab::Symbols => Kind::Symbol,
         _ => Kind::Emoji,
+    }
+}
+
+/// Picker tabs whose position is remembered (GIFs load asynchronously, so they are left out).
+const PICKER_TABS: [(Tab, &str); 4] = [(Tab::Home, "home"), (Tab::Emoji, "emoji"), (Tab::Kaomoji, "kaomoji"), (Tab::Symbols, "symbols")];
+
+fn picker_name(tab: Tab) -> Option<&'static str> {
+    PICKER_TABS.iter().find(|p| p.0 == tab).map(|p| p.1)
+}
+
+fn group_count(kind: Kind) -> usize {
+    match kind {
+        Kind::Emoji => EMOJI_GROUPS.len(),
+        Kind::Kaomoji => KAOMOJI_GROUPS.len(),
+        Kind::Symbol => SYMBOL_GROUPS.len(),
     }
 }
 
@@ -344,13 +367,21 @@ impl App {
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
-        self.tab = match panel {
-            Panel::Clipboard => Tab::Clipboard,
-            Panel::Emoji => Tab::Emoji,
-        };
         self.query.clear();
         self.selected = 0;
         self.group = RECENT;
+        self.tab = match panel {
+            Panel::Clipboard => Tab::Clipboard,
+            Panel::Emoji => {
+                // Back where the panel was left: same tab and category (scroll follows in show()).
+                let pos = &self.cfg.picker_pos;
+                let tab = PICKER_TABS.iter().find(|p| p.1 == pos.tab).map_or(Tab::Emoji, |p| p.0);
+                if tab != Tab::Home && pos.group < group_count(kind_of(tab)) {
+                    self.group = pos.group;
+                }
+                tab
+            }
+        };
         self.menu = None;
         self.pending.clear();
         self.show(position())
@@ -378,7 +409,29 @@ impl App {
         self.window = Some(id);
         // Fonts can only be loaded once a window (and with it the renderer) exists.
         let font = if sip_font().is_none() { load_sip_font() } else { Task::none() };
-        open.discard().chain(font).chain(window::gain_focus(id)).chain(operation::focus(SEARCH))
+        let restore = self.restore_scroll();
+        open.discard().chain(font).chain(window::gain_focus(id)).chain(operation::focus(SEARCH)).chain(restore)
+    }
+
+    /// A new window starts scrolled to the top: scroll the picker back to where it was left.
+    fn restore_scroll(&mut self) -> Task<Message> {
+        let pos = &self.cfg.picker_pos;
+        let same = picker_name(self.tab) == Some(pos.tab.as_str()) && (self.tab == Tab::Home || self.group == pos.group) && self.query.is_empty();
+        self.list_restore = (same && pos.scroll > 0.0).then_some(pos.scroll);
+        self.cat_restore = (same && pos.cat_scroll > 0.0).then_some(pos.cat_scroll);
+        self.cat_scroll = (0.0, 0.0);
+        let list = self.list_restore.map_or(Task::none(), |y| operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: None, y: Some(y) }));
+        let cats = self.cat_restore.map_or(Task::none(), |x| operation::scroll_to(CATS, scrollable::AbsoluteOffset { x: Some(x), y: None }));
+        list.chain(cats)
+    }
+
+    /// Remembers the picker tab and category shown now, scrolled to the top.
+    fn note_picker_tab(&mut self, cat_scroll: f32) {
+        self.list_restore = None;
+        self.cat_restore = None;
+        if let (Some(name), true) = (picker_name(self.tab), self.query.is_empty()) {
+            self.cfg.picker_pos = crate::config::PickerPos { tab: name.into(), group: self.group, scroll: 0.0, cat_scroll };
+        }
     }
 
     fn close(&mut self) -> Task<Message> {
@@ -632,6 +685,8 @@ impl App {
                 let refocus = if q.is_empty() { operation::focus(SEARCH) } else { Task::none() };
                 self.query = q;
                 self.selected = 0;
+                self.list_restore = None;
+                self.cat_restore = None;
                 if self.tab != Tab::Gif {
                     return refocus;
                 }
@@ -647,6 +702,7 @@ impl App {
                 self.selected = 0;
                 self.cat_scroll = (0.0, 0.0);
                 self.query.clear();
+                self.note_picker_tab(0.0);
                 if t == Tab::Gif {
                     // Like Win+.: GIFs open on "Trending".
                     self.group = 0;
@@ -657,6 +713,7 @@ impl App {
             Message::Group(g) => {
                 self.group = g;
                 self.selected = 0;
+                self.note_picker_tab(self.cat_scroll.0);
                 let fetch = if self.tab == Tab::Gif { self.gif_fetch() } else { Task::none() };
                 operation::snap_to(LIST, scrollable::RelativeOffset::START).chain(fetch)
             }
@@ -867,7 +924,29 @@ impl App {
             },
             Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
             Message::CatScrolled(x, max) => {
+                if let Some(target) = self.cat_restore {
+                    // The first frame of a new window reports 0: scroll again until the target shows.
+                    if (x - target.min(max)).abs() > 1.0 {
+                        return operation::scroll_to(CATS, scrollable::AbsoluteOffset { x: Some(target), y: None });
+                    }
+                    self.cat_restore = None;
+                }
                 self.cat_scroll = (x, max);
+                if picker_name(self.tab).is_some() && self.query.is_empty() {
+                    self.cfg.picker_pos.cat_scroll = x;
+                }
+                Task::none()
+            }
+            Message::ListScrolled(y, max) => {
+                if let Some(target) = self.list_restore {
+                    if (y - target.min(max)).abs() > 1.0 {
+                        return operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: None, y: Some(target) });
+                    }
+                    self.list_restore = None;
+                }
+                if picker_name(self.tab).is_some() && self.query.is_empty() {
+                    self.cfg.picker_pos.scroll = y;
+                }
                 Task::none()
             }
             Message::CatStep(dx) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: dx, y: 0.0 }),
@@ -1236,7 +1315,11 @@ impl App {
                 grid = grid.push(r);
             }
         }
-        let mut col = column![scrollable(grid.padding(iced::Padding { top: 0.0, right: 18.0, bottom: 8.0, left: 16.0 })).id(LIST).direction(thin()).height(Length::Fill)];
+        let mut col = column![scrollable(grid.padding(iced::Padding { top: 0.0, right: 18.0, bottom: 8.0, left: 16.0 }))
+            .id(LIST)
+            .direction(thin())
+            .height(Length::Fill)
+            .on_scroll(|v| Message::ListScrolled(v.absolute_offset().y, (v.content_bounds().height - v.bounds().height).max(0.0)))];
         if !self.pending.is_empty() {
             col = col.push(
                 container(
