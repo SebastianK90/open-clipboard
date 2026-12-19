@@ -658,7 +658,7 @@ impl App {
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
         let title = row![
             text(t("Emojis und mehr", "Emoji and more")).size(12),
-            container(keycaps(&self.cfg.hotkey_emoji, self.look.dark)).padding([0, 8]),
+            container(keycaps(&emoji_shortcut(&self.cfg), self.look.dark)).padding([0, 8]),
             iced::widget::space::horizontal(),
             icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
         ]
@@ -795,13 +795,13 @@ impl App {
     fn card<'a>(&'a self, item: &'a history::Item, selected: bool) -> Element<'a, Message> {
         let dark = self.look.dark;
         let preview: Element<_> = match &item.content {
-            Content::Text { text: t, .. } => text(preview_text(t)).size(13).into(),
+            Content::Text { text: t, .. } => text(preview_text(t)).size(13).line_height(1.5).into(),
             Content::Image { width, height, .. } => match self.thumbs.get(&item.id) {
                 Some(h) => image(h.clone()).height(Length::Fixed(58.0)).into(),
                 None => text(format!("{} {width} × {height}", t("Bild", "Image"))).size(13).into(),
             },
         };
-        let body = button(container(preview).width(Length::Fill).height(Length::Shrink))
+        let body = button(container(preview).width(Length::Fill).height(Length::Fixed(58.0)).clip(true))
             .padding(iced::Padding { top: 10.0, right: 4.0, bottom: 10.0, left: 9.0 })
             .width(Length::Fill)
             .style(|_, _| button::Style::default())
@@ -1133,6 +1133,18 @@ fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element
 }
 
 /// The shortcut drawn as key caps next to the title, like Windows shows "⊞ ." there.
+#[cfg(not(windows))]
+const ICON_TUX: &[u8] = include_bytes!("icons/tux.svg");
+
+/// The emoji shortcut as it is set now: what the desktop assigned on Wayland, else our own setting.
+fn emoji_shortcut(cfg: &Config) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(trigger) = crate::portal::emoji_trigger() {
+        return trigger;
+    }
+    cfg.hotkey_emoji.clone()
+}
+
 fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
     let border = if dark { Color::from_rgb8(0x50, 0x50, 0x50) } else { Color::from_rgb8(0xC8, 0xC8, 0xC8) };
     let cap = move |content: Element<'static, Message>| -> Element<'static, Message> {
@@ -1145,12 +1157,22 @@ fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
             .into()
     };
     let caps = combo.split('+').map(|key| match key {
+        // Linux: the Tux key instead of the Windows logo.
+        #[cfg(not(windows))]
+        "Super" | "Win" | "Meta" | "Logo" => cap(
+            iced::widget::svg(iced::widget::svg::Handle::from_memory(ICON_TUX))
+                .width(9)
+                .height(10)
+                .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
+                .into(),
+        ),
+        #[cfg(windows)]
         "Super" | "Win" | "Meta" | "Logo" => {
             let sq = || container(iced::widget::space::horizontal()).width(3.5).height(3.5).style(|t: &Theme| container::Style { background: Some(Background::Color(t.palette().text)), ..Default::default() });
             cap(column![row![sq(), sq()].spacing(1), row![sq(), sq()].spacing(1)].spacing(1).padding([0, 1]).into())
         }
-        "Period" => cap(text(".").size(10).into()),
-        "Comma" => cap(text(",").size(10).into()),
+        "Period" | "." => cap(text(".").size(10).into()),
+        "Comma" | "," => cap(text(",").size(10).into()),
         k => cap(text(k.to_string()).size(9).into()),
     });
     row(caps).spacing(6).align_y(Alignment::Center).into()
