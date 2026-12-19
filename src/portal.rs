@@ -135,24 +135,43 @@ async fn bind(bindings: Vec<(Combo, Panel)>) -> Result<(), String> {
             NewShortcut::new(id, desc).preferred_trigger(c.to_xdg().as_str())
         })
         .collect();
-    proxy
+    let bound = proxy
         .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
         .await
         .map_err(|e| e.to_string())?
         .response()
         .map_err(|e| e.to_string())?;
+    remember_triggers(bound.shortcuts());
     let mut activated = proxy.receive_activated().await.map_err(|e| e.to_string())?;
+    let mut changed = proxy.receive_shortcuts_changed().await.map_err(|e| e.to_string())?;
     let listener = tokio::spawn(async move {
-        while let Some(a) = activated.next().await {
-            match a.shortcut_id() {
-                "clipboard" => events::send(AppEvent::Toggle(Panel::Clipboard)),
-                "emoji" => events::send(AppEvent::Toggle(Panel::Emoji)),
-                _ => {}
+        loop {
+            tokio::select! {
+                Some(a) = activated.next() => match a.shortcut_id() {
+                    "clipboard" => events::send(AppEvent::Toggle(Panel::Clipboard)),
+                    "emoji" => events::send(AppEvent::Toggle(Panel::Emoji)),
+                    _ => {}
+                },
+                Some(c) = changed.next() => remember_triggers(c.shortcuts()),
+                else => break,
             }
         }
     });
     *g = Some((proxy, session, listener));
     Ok(())
+}
+
+/// The clipboard shortcut as the desktop actually assigned it (e.g. "Meta+V"), shown next to the title.
+static CLIPBOARD_TRIGGER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn remember_triggers(list: &[ashpd::desktop::global_shortcuts::Shortcut]) {
+    if let Some(s) = list.iter().find(|s| s.id() == "clipboard") {
+        *CLIPBOARD_TRIGGER.lock().unwrap() = Some(s.trigger_description().to_string()).filter(|d| !d.is_empty());
+    }
+}
+
+pub fn clipboard_trigger() -> Option<String> {
+    CLIPBOARD_TRIGGER.lock().unwrap().clone()
 }
 
 /// Opens the desktop's own dialog for changing our shortcuts (portal v2, KDE supports it).

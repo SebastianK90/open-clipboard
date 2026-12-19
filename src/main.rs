@@ -9,8 +9,10 @@ mod hotkey;
 mod i18n;
 mod ipc;
 mod paste;
+mod system;
 #[cfg(target_os = "linux")]
 mod portal;
+mod tray;
 mod ui;
 
 const HELP: &str = "open-clipboard - clipboard history and emoji panel
@@ -19,6 +21,7 @@ Usage:
   open-clipboard            start in the background (if already running: show history)
   open-clipboard toggle     show/hide clipboard history
   open-clipboard emoji      show/hide the emoji panel
+  open-clipboard settings   open the settings
   open-clipboard quit       quit
   open-clipboard autostart on|off
 ";
@@ -35,7 +38,7 @@ fn main() {
                 Err(e) => eprintln!("Autostart: {e}"),
             };
         }
-        Some(cmd @ ("toggle" | "clipboard" | "emoji" | "quit")) => {
+        Some(cmd @ ("toggle" | "clipboard" | "emoji" | "settings" | "quit")) => {
             if !ipc::send(cmd) {
                 eprintln!("open-clipboard is not running.");
                 std::process::exit(1);
@@ -70,6 +73,7 @@ fn run() {
         paste::uinput::init();
         portal::init_remote_desktop();
     }
+    tray::start();
     if let Err(e) = hotkey::apply(&cfg) {
         eprintln!("open-clipboard: shortcut: {e}");
     }
@@ -116,6 +120,60 @@ mod integration {
         if let Some(p) = autostart_path().filter(|p| p.exists()) {
             let _ = std::fs::write(p, desktop_entry(true));
         }
+        kwin_remember_position();
+    }
+
+    /// Wayland apps can't place their own windows. On KDE a window rule makes KWin
+    /// reopen the panel where the user last moved it.
+    #[cfg(target_os = "linux")]
+    fn kwin_remember_position() {
+        if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE")) {
+            return;
+        }
+        let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else { return };
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let Some(new) = add_kwin_rule(&old) else { return };
+        if std::fs::write(&path, new).is_ok() {
+            let _ = std::process::Command::new("dbus-send")
+                .args(["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
+                .status();
+        }
+    }
+
+    /// Adds our "remember position" rule to a kwinrulesrc; None if it is already there.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn add_kwin_rule(old: &str) -> Option<String> {
+        const ID: &str = "open-clipboard-position";
+        if old.contains(&format!("[{ID}]")) {
+            return None;
+        }
+        let mut rules: Vec<String> = Vec::new();
+        let mut out = String::new();
+        let mut in_general = false;
+        for line in old.lines() {
+            if line.starts_with('[') {
+                in_general = line == "[General]";
+            }
+            if in_general {
+                if let Some(r) = line.strip_prefix("rules=") {
+                    rules = r.split(',').filter(|r| !r.is_empty()).map(String::from).collect();
+                }
+                if line.starts_with("rules=") || line.starts_with("count=") || line == "[General]" {
+                    continue;
+                }
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        rules.push(ID.into());
+        Some(format!(
+            "[General]\ncount={}\nrules={}\n\n{}{}[{ID}]\nDescription=open-clipboard panel position\nwmclass={}\nwmclassmatch=1\nposition=0,0\npositionrule=4\n",
+            rules.len(),
+            rules.join(","),
+            out.trim_start(),
+            if out.trim().is_empty() { "" } else { "\n" },
+            crate::portal::APP_ID
+        ))
     }
 
     #[cfg(target_os = "linux")]
@@ -157,5 +215,18 @@ mod integration {
             RegCloseKey(h);
             if r == 0 || !on { Ok(()) } else { Err(format!("error {r}")) }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn kwin_rule_is_added_once() {
+        let old = "[General]\ncount=1\nrules=abc\n\n[abc]\nwmclass=foo\n";
+        let new = super::integration::add_kwin_rule(old).unwrap();
+        assert!(new.starts_with("[General]\ncount=2\nrules=abc,open-clipboard-position\n"));
+        assert!(new.contains("[abc]\nwmclass=foo\n") && new.contains("positionrule=4"));
+        assert!(super::integration::add_kwin_rule(&new).is_none());
+        assert!(super::integration::add_kwin_rule("").unwrap().starts_with("[General]\ncount=1\nrules=open-clipboard-position\n\n[open-clipboard-position]"));
     }
 }

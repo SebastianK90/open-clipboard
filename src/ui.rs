@@ -15,22 +15,10 @@ use std::collections::HashMap;
 
 const SEARCH: Id = Id::new("search");
 const LIST: Id = Id::new("list");
+const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
 const MAX_RESULTS: usize = 400;
 
-/// Six accent palettes (name, colour).
-pub const PALETTES: [(&str, Color); 6] = [
-    ("Blau", Color::from_rgb(0.23, 0.51, 0.96)),
-    ("Violett", Color::from_rgb(0.55, 0.36, 0.96)),
-    ("Grün", Color::from_rgb(0.06, 0.73, 0.51)),
-    ("Orange", Color::from_rgb(0.96, 0.55, 0.13)),
-    ("Rosa", Color::from_rgb(0.93, 0.28, 0.60)),
-    ("Türkis", Color::from_rgb(0.02, 0.71, 0.83)),
-];
-fn palette_name(i: usize) -> &'static str {
-    const EN: [&str; 6] = ["Blue", "Violet", "Green", "Orange", "Pink", "Teal"];
-    t(PALETTES[i].0, EN[i])
-}
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
@@ -55,9 +43,6 @@ pub enum Setting {
     Persist(bool),
     PasteKeys(&'static str),
     MaxItems(usize),
-    Palette(usize),
-    Dark(bool),
-    Glass(bool),
     Language(&'static str),
 }
 
@@ -75,6 +60,7 @@ pub enum Message {
     Delete(u64),
     ClearAll,
     Insert(&'static str, bool),
+    Reopen,
     InsertPending,
     ClearPending,
     SkinTone(u8),
@@ -88,6 +74,10 @@ pub enum Message {
     CloseIfUnfocused,
     Menu(u64),
     Close,
+    /// Category bar: wheel delta, scrolled (offset, max offset), arrow step.
+    CatWheel(f32),
+    CatScrolled(f32, f32),
+    CatStep(f32),
 }
 
 pub struct App {
@@ -96,6 +86,8 @@ pub struct App {
     thumbs: HashMap<u64, image::Handle>,
     window: Option<window::Id>,
     focused_once: bool,
+    /// Where the panel was last (not known on Wayland), so it comes back there after an insert.
+    last_pos: Option<iced::Point>,
     focused: bool,
     tab: Tab,
     query: String,
@@ -107,6 +99,9 @@ pub struct App {
     status: Option<String>,
     mods: Modifiers,
     menu: Option<u64>,
+    cat_scroll: (f32, f32),
+    /// System light/dark mode and accent colour, read again on every opening.
+    look: crate::system::Look,
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -123,6 +118,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         thumbs: HashMap::new(),
         window: None,
         focused_once: false,
+        last_pos: None,
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -134,6 +130,8 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         status: None,
         mods: Modifiers::default(),
         menu: None,
+        cat_scroll: (0.0, 0.0),
+        look: crate::system::look(),
     };
     (app, Task::batch(thumbs))
 }
@@ -261,7 +259,6 @@ impl App {
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
-        paste::remember_target();
         self.tab = match panel {
             Panel::Clipboard => Tab::Clipboard,
             Panel::Emoji => Tab::Emoji,
@@ -271,15 +268,20 @@ impl App {
         self.group = RECENT;
         self.menu = None;
         self.pending.clear();
+        self.show(position())
+    }
+
+    /// Opens the window without resetting tab, category or search (used after an emoji insert).
+    fn show(&mut self, position: window::Position) -> Task<Message> {
+        self.look = crate::system::look();
+        paste::remember_target();
         self.focused_once = false;
         let (id, open) = window::open(window::Settings {
             size: Size::new(self.cfg.width, self.cfg.height),
             min_size: Some(Size::new(300.0, 300.0)),
-            position: position(),
+            position,
             decorations: false,
             resizable: true,
-            transparent: self.cfg.glass,
-            blur: self.cfg.glass,
             level: window::Level::AlwaysOnTop,
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
@@ -349,16 +351,21 @@ impl App {
         }
         let previous = self.history.items.first().map(|i| i.content.clone());
         let (keys, delay) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms);
+        // Like Windows, the emoji panel stays open: it hides so the target app gets
+        // focus and the paste, then comes back on the same tab.
         close.chain(Task::future(async move {
             let pasted = paste::paste(keys, delay).await;
             // If paste failed the text stays on the clipboard for a manual Ctrl+V.
             if let (true, Some(prev)) = (pasted, previous) {
-                // Give the target app time to read the clipboard before restoring it.
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                clip::set(&prev, false);
+                tokio::spawn(async move {
+                    // Give the target app time to read the clipboard before restoring it.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    clip::set(&prev, false);
+                });
             }
+            pasted
         })
-        .discard())
+        .then(|pasted| if pasted { Task::done(Message::Reopen) } else { Task::none() }))
     }
 
     fn apply_settings(&mut self) {
@@ -414,6 +421,11 @@ impl App {
                 }
                 if enabled { self.open(panel) } else { Task::none() }
             }
+            Message::App(AppEvent::Settings) => {
+                let task = if self.window.is_some() { Task::none() } else { self.open(Panel::Clipboard) };
+                self.tab = Tab::Settings;
+                task
+            }
             Message::App(AppEvent::Clipboard(c)) => {
                 if !self.cfg.clipboard_enabled {
                     return Task::none();
@@ -462,6 +474,7 @@ impl App {
                         self.cfg.height = s.height;
                     }
                     window::Event::Closed => self.window = None,
+                    window::Event::Opened { position: Some(p), .. } | window::Event::Moved(p) => self.last_pos = Some(p),
                     _ => {}
                 }
                 Task::none()
@@ -477,6 +490,7 @@ impl App {
                 self.group = RECENT;
                 self.menu = None;
                 self.selected = 0;
+                self.cat_scroll = (0.0, 0.0);
                 self.query.clear();
                 operation::focus(SEARCH)
             }
@@ -530,9 +544,6 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
-                    Setting::Palette(v) => self.cfg.palette = v,
-                    Setting::Dark(v) => self.cfg.dark = v,
-                    Setting::Glass(v) => self.cfg.glass = v,
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
                         crate::i18n::set(&self.cfg.language);
@@ -566,6 +577,17 @@ impl App {
                 Task::none()
             }
             Message::Close => self.close(),
+            Message::Reopen => match (self.window, self.last_pos) {
+                (Some(_), _) => Task::none(),
+                (None, Some(p)) => self.show(window::Position::Specific(p)),
+                (None, None) => self.show(position()),
+            },
+            Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
+            Message::CatScrolled(x, max) => {
+                self.cat_scroll = (x, max);
+                Task::none()
+            }
+            Message::CatStep(dx) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: dx, y: 0.0 }),
             Message::Drag => self.window.map_or(Task::none(), window::drag),
             Message::Resize => self.window.map_or(Task::none(), |id| window::drag_resize(id, Direction::SouthEast)),
         }
@@ -640,8 +662,8 @@ impl App {
     }
 
     pub fn theme(&self, _: window::Id) -> Theme {
-        let accent = PALETTES[self.cfg.palette.min(5)].1;
-        let (bg, fg) = if self.cfg.dark { (Color::from_rgb8(0x20, 0x20, 0x24), Color::from_rgb8(0xEE, 0xEE, 0xF0)) } else { (Color::from_rgb8(0xF7, 0xF7, 0xF9), Color::from_rgb8(0x1A, 0x1A, 0x1E)) };
+        let accent = self.look.accent;
+        let (bg, fg) = if self.look.dark { (Color::from_rgb8(0x20, 0x20, 0x24), Color::from_rgb8(0xEE, 0xEE, 0xF0)) } else { (Color::from_rgb8(0xF7, 0xF7, 0xF9), Color::from_rgb8(0x1A, 0x1A, 0x1E)) };
         Theme::custom(
             "open-clipboard",
             iced::theme::Palette { background: bg, text: fg, primary: accent, success: Color::from_rgb(0.2, 0.7, 0.4), warning: Color::from_rgb(0.95, 0.7, 0.2), danger: Color::from_rgb(0.9, 0.3, 0.3) },
@@ -650,17 +672,18 @@ impl App {
 
     pub fn style(&self, theme: &Theme) -> iced::theme::Style {
         let p = theme.palette();
-        iced::theme::Style { background_color: if self.cfg.glass { Color::TRANSPARENT } else { p.background }, text_color: p.text }
+        iced::theme::Style { background_color: p.background, text_color: p.text }
     }
 
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
         let title = row![
             text(t("Emojis und mehr", "Emoji and more")).size(12),
+            container(keycaps(&clipboard_shortcut(&self.cfg), self.look.dark)).padding([0, 8]),
             iced::widget::space::horizontal(),
             icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
         ]
         .align_y(Alignment::Center)
-        .padding([6, 8]);
+        .padding(iced::Padding { top: 8.0, right: 8.0, bottom: 4.0, left: 15.0 });
         let mut col = column![mouse_area(title).on_press(Message::Drag), self.tab_row()].spacing(2);
         if matches!(self.tab, Tab::Home | Tab::Emoji) || (self.tab == Tab::Clipboard && !self.query.is_empty()) {
             let placeholder = match self.tab {
@@ -675,16 +698,16 @@ impl App {
             Tab::Settings => self.settings_view(),
             _ => self.picker_view(),
         });
-        let grip = row![iced::widget::space::horizontal(), mouse_area(text("◢").size(10)).on_press(Message::Resize)].padding([0, 3]);
-        let (glass, dark) = (self.cfg.glass, self.cfg.dark);
-        container(col.push(grip))
+        let grip = container(mouse_area(text("◢").size(8).style(|t: &Theme| text::Style { color: Some(Color { a: 0.25, ..t.palette().text }) })).on_press(Message::Resize))
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(2);
+        let dark = self.look.dark;
+        container(iced::widget::stack![col, grip])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_: &Theme| {
-                let mut bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
-                if glass {
-                    bg.a = 0.78;
-                }
+                let bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
                 let border = if dark { Color::from_rgb8(0x3A, 0x3A, 0x3A) } else { Color::from_rgb8(0xD8, 0xD8, 0xD8) };
                 container::Style { background: Some(Background::Color(bg)), border: Border { color: border, width: 1.0, radius: 8.0.into() }, ..Default::default() }
             })
@@ -694,32 +717,25 @@ impl App {
     /// Windows-style tab bar: icons with an accent underline; inside a picker the bar
     /// becomes "← 🕒 categories" like Win+.
     fn tab_row(&self) -> Element<'_, Message> {
-        let accent = PALETTES[self.cfg.palette.min(5)].1;
+        let accent = self.look.accent;
         let picker = matches!(self.tab, Tab::Emoji | Tab::Kaomoji | Tab::Symbols);
         if !picker || !self.query.is_empty() {
-            let mut r = row![].spacing(4).align_y(Alignment::Center);
+            let mut r = row![].spacing(1).align_y(Alignment::Center);
             for (icon, tip, tab, on) in [
                 (Icon::Svg(ICON_HOME), t("Start", "Home"), Tab::Home, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_SMILEY), "Emoji", Tab::Emoji, self.cfg.emoji_enabled),
-                (Icon::Text(";-)"), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
-                (Icon::Text("Ω"), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
+                (Icon::Text(";-)", '\u{ED59}'), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
+                (Icon::Text("Ω", '\u{F6BA}'), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_CLIPBOARD), t("Zwischenablage", "Clipboard"), Tab::Clipboard, self.cfg.clipboard_enabled),
             ] {
                 if on {
                     r = r.push(tab_button(icon, tip, Message::Tab(tab), self.tab == tab, accent));
                 }
             }
-            r = r.push(iced::widget::space::horizontal());
-            r = r.push(tab_button(Icon::Svg(ICON_GEAR), t("Einstellungen", "Settings"), Message::Tab(Tab::Settings), self.tab == Tab::Settings, accent));
-            return container(r).padding([0, 8]).into();
+            return container(r).padding([0, 17]).into();
         }
         let kind = kind_of(self.tab);
-        let mut r = row![
-            tab_button(Icon::Svg(ICON_BACK), t("Zurück", "Back"), Message::Tab(Tab::Home), false, accent),
-            tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent),
-        ]
-        .spacing(2)
-        .align_y(Alignment::Center);
+        let mut r = row![tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
         match kind {
             Kind::Emoji => {
                 for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
@@ -734,22 +750,58 @@ impl App {
                 }
             }
         }
-        container(scrollable(r).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))).padding([0, 8]).into()
+        let cats = scrollable(r)
+            .id(CATS)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
+            .on_scroll(|v| Message::CatScrolled(v.absolute_offset().x, (v.content_bounds().width - v.bounds().width).max(0.0)));
+        // Like Win+.: the mouse wheel scrolls the categories sideways.
+        let cats = mouse_area(cats).on_scroll(|d| {
+            Message::CatWheel(match d {
+                iced::mouse::ScrollDelta::Lines { x, y } => (if y != 0.0 { y } else { x }) * 60.0,
+                iced::mouse::ScrollDelta::Pixels { x, y } => if y != 0.0 { y } else { x },
+            })
+        });
+        // Arrows only show up once the bar has been scrolled, as in Windows.
+        let (off, max) = self.cat_scroll;
+        let dark = self.look.dark;
+        let arrow = |glyph: char, fallback: &'static str, step: f32, show: bool| -> Element<'_, Message> {
+            if !show {
+                return iced::widget::space::horizontal().width(Length::Shrink).into();
+            }
+            let label: Element<_> = match icon_font() {
+                Some(f) => text(glyph).font(f).size(8).into(),
+                None => text(fallback).size(10).into(),
+            };
+            button(container(label).center_y(Length::Fill)).height(Length::Fixed(36.0)).padding([0, 4]).style(move |t, s| card_button(t, s, dark, false)).on_press(Message::CatStep(step)).into()
+        };
+        let arrows = row![
+            arrow('\u{EDD9}', "◀", -150.0, off > 0.5),
+            iced::widget::space::horizontal(),
+            arrow('\u{EDDA}', "▶", 150.0, off > 0.5 && off < max - 0.5),
+        ]
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+        let bar = row![
+            tab_button(Icon::Svg(ICON_BACK), t("Zurück", "Back"), Message::Tab(Tab::Home), false, accent),
+            iced::widget::stack![cats, arrows].height(Length::Shrink),
+        ]
+        .align_y(Alignment::Center);
+        container(bar).padding([0, 8]).into()
     }
 
     fn clipboard_view(&self) -> Element<'_, Message> {
         if !self.cfg.clipboard_enabled {
-            return centered(t("Der Zwischenablage-Verlauf ist ausgeschaltet (⚙).", "Clipboard history is turned off (⚙)."));
+            return centered(t("Der Zwischenablage-Verlauf ist ausgeschaltet (Tray → Einstellungen).", "Clipboard history is turned off (tray → Settings)."));
         }
         let items = history_view_items(self);
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let head = row![
-            text(t("Zwischenablage", "Clipboard")).size(16),
+            text(t("Zwischenablage", "Clipboard")).size(14.5),
             iced::widget::space::horizontal(),
-            button(text(t("Alle löschen", "Clear all")).size(13)).padding([5, 11]).style(move |t, s| card_button(t, s, dark, false)).on_press(Message::ClearAll),
+            button(text(t("Alle löschen", "Clear all")).size(12)).padding([4, 9]).style(move |t, s| card_button(t, s, dark, false)).on_press(Message::ClearAll),
         ]
         .align_y(Alignment::Center)
-        .padding([8, 16]);
+        .padding(iced::Padding { top: 18.0, right: 17.0, bottom: 8.0, left: 16.0 });
         if items.is_empty() {
             let msg = if self.history.items.is_empty() { t("Hier wird alles angezeigt, was du kopierst.", "Everything you copy shows up here.") } else { t("Keine Treffer.", "No results.") };
             return column![head, centered(msg)].into();
@@ -761,18 +813,18 @@ impl App {
     /// A history entry like Win+V: content left, "…" top right, pin bottom right;
     /// "…" opens "paste as text" and "delete" over the right part of the card.
     fn card<'a>(&'a self, item: &'a history::Item, selected: bool) -> Element<'a, Message> {
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let preview: Element<_> = match &item.content {
-            Content::Text { text: t, .. } => text(preview_text(t)).size(14).into(),
+            Content::Text { text: t, .. } => text(preview_text(t)).size(13).line_height(1.5).into(),
             Content::Image { width, height, .. } => match self.thumbs.get(&item.id) {
-                Some(h) => image(h.clone()).height(Length::Fixed(72.0)).into(),
-                None => text(format!("{} {width} × {height}", t("Bild", "Image"))).size(14).into(),
+                Some(h) => image(h.clone()).height(Length::Fixed(58.0)).into(),
+                None => text(format!("{} {width} × {height}", t("Bild", "Image"))).size(13).into(),
             },
         };
-        let body = button(container(preview).width(Length::Fill).height(Length::Shrink))
-            .padding(iced::Padding { top: 12.0, right: 4.0, bottom: 12.0, left: 14.0 })
+        let body = button(container(preview).width(Length::Fill).height(Length::Fixed(58.0)).clip(true))
+            .padding(iced::Padding { top: 10.0, right: 4.0, bottom: 10.0, left: 9.0 })
             .width(Length::Fill)
-            .style(|_, _| button::Style::default())
+            .style(|t: &Theme, _| button::Style { text_color: t.palette().text, ..button::Style::default() })
             .on_press(Message::Pick(item.id, false));
         let side: Element<_> = if self.menu == Some(item.id) {
             let plain = matches!(&item.content, Content::Text { .. });
@@ -792,7 +844,7 @@ impl App {
             ]
             .into()
         };
-        container(row![body, container(side).padding(6).height(Length::Fill)].height(Length::Fixed(88.0)))
+        container(row![body, container(side).padding(6).height(Length::Fill)].height(Length::Fixed(78.0)))
             .style(move |t: &Theme| {
                 let text_color = t.palette().text;
                 container::Style {
@@ -802,7 +854,6 @@ impl App {
                         width: if selected { 2.0 } else { 1.0 },
                         radius: 7.0.into(),
                     },
-                    shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.08), offset: iced::Vector::new(0.0, 1.0), blur_radius: 2.0 },
                     ..Default::default()
                 }
             })
@@ -811,7 +862,7 @@ impl App {
 
     fn picker_view(&self) -> Element<'_, Message> {
         if !self.cfg.emoji_enabled {
-            return centered(t("Das Emoji-Panel ist ausgeschaltet (⚙).", "The emoji panel is turned off (⚙)."));
+            return centered(t("Das Emoji-Panel ist ausgeschaltet (Tray → Einstellungen).", "The emoji panel is turned off (tray → Settings)."));
         }
         let tone = self.cfg.skin_tone;
         let mut grid = column![].spacing(6);
@@ -869,15 +920,15 @@ impl App {
     fn tone_button(&self) -> Element<'_, Message> {
         let tone = self.cfg.skin_tone as usize % SKIN_TONES.len();
         let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(button::text).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
-        iced::widget::tooltip(b, text(t("Hautton", "Skin tone")).size(12), iced::widget::tooltip::Position::Left).into()
+        with_tip(b, t("Hautton", "Skin tone"), iced::widget::tooltip::Position::Left).into()
     }
 
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
         let s = e.with_tone(tone);
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let (label, height, tile) = match e.kind {
             Kind::Emoji => (emoji_text(s).size(28), 52.0, false),
-            Kind::Kaomoji => (text(s).size(13), 40.0, true),
+            Kind::Kaomoji => (text(s).size(13), 32.0, true),
             Kind::Symbol => (text(s).size(17), 44.0, true),
         };
         let b = button(container(label).center(Length::Fill))
@@ -908,17 +959,6 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center)
         };
-        let palettes = row(PALETTES.iter().enumerate().map(|(i, (_, color))| -> Element<'_, Message> {
-            let color = *color;
-            let active = c.palette == i;
-            let b = button(text(if active { "✓" } else { " " }).size(12).center())
-                .width(Length::Fixed(28.0))
-                .height(Length::Fixed(28.0))
-                .style(move |_: &Theme, _| button::Style { background: Some(Background::Color(color)), text_color: Color::WHITE, border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })
-                .on_press(Message::Set(Setting::Palette(i)));
-            iced::widget::tooltip(b, text(palette_name(i)).size(12), iced::widget::tooltip::Position::Bottom).into()
-        }))
-        .spacing(6);
         let mut col = column![
             text("Panels").size(15),
             checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
@@ -959,9 +999,7 @@ impl App {
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .push(palettes)
-            .push(checkbox(c.dark).label(t("Dunkles Design", "Dark mode")).on_toggle(|v| Message::Set(Setting::Dark(v))))
-            .push(checkbox(c.glass).label(t("Glas-Look (durchscheinend, ab nächstem Öffnen)", "Glass look (translucent, from next opening)")).on_toggle(|v| Message::Set(Setting::Glass(v))));
+;
         if let Some(s) = &self.status {
             col = col.push(text(s.clone()).size(12));
         }
@@ -1025,42 +1063,77 @@ fn thin() -> scrollable::Direction {
     scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(3))
 }
 
-const ICON_CLOSE: &[u8] = include_bytes!("icons/close.svg");
-const ICON_MORE: &[u8] = include_bytes!("icons/more.svg");
-const ICON_PIN: &[u8] = include_bytes!("icons/pin.svg");
-const ICON_PIN_FILLED: &[u8] = include_bytes!("icons/pin_filled.svg");
-const ICON_TRASH: &[u8] = include_bytes!("icons/trash.svg");
-const ICON_PASTE_TEXT: &[u8] = include_bytes!("icons/paste_text.svg");
-const ICON_BACK: &[u8] = include_bytes!("icons/back.svg");
-const ICON_CLOCK: &[u8] = include_bytes!("icons/clock.svg");
-const ICON_HOME: &[u8] = include_bytes!("icons/home.svg");
-const ICON_SMILEY: &[u8] = include_bytes!("icons/smiley.svg");
-const ICON_CLIPBOARD: &[u8] = include_bytes!("icons/clipboard.svg");
-const ICON_GEAR: &[u8] = include_bytes!("icons/gear.svg");
-const ICON_SEARCH: &[u8] = include_bytes!("icons/search.svg");
-const ICON_CHEVRON: &[u8] = include_bytes!("icons/chevron.svg");
+const ICON_CLOSE: Ico = Ico(include_bytes!("icons/close.svg"), '\u{E8BB}');
+const ICON_MORE: Ico = Ico(include_bytes!("icons/more.svg"), '\u{E712}');
+const ICON_PIN: Ico = Ico(include_bytes!("icons/pin.svg"), '\u{E718}');
+const ICON_PIN_FILLED: Ico = Ico(include_bytes!("icons/pin_filled.svg"), '\u{E840}');
+const ICON_TRASH: Ico = Ico(include_bytes!("icons/trash.svg"), '\u{E74D}');
+const ICON_PASTE_TEXT: Ico = Ico(include_bytes!("icons/paste_text.svg"), '\u{E77F}');
+const ICON_BACK: Ico = Ico(include_bytes!("icons/back.svg"), '\u{E72B}');
+const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{ED5A}');
+const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
+const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
+const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
+const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
+const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
+
+/// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
+#[derive(Clone, Copy)]
+#[cfg_attr(windows, allow(dead_code))]
+struct Ico(&'static [u8], char);
 
 enum Icon {
-    Svg(&'static [u8]),
-    Text(&'static str),
+    Svg(Ico),
+    Text(&'static str, char),
     Emoji(&'static str),
     Label(&'static str),
 }
 
+/// Windows: the system icon font (Segoe Fluent Icons on 11, MDL2 Assets on 10). Elsewhere: SVG.
+#[cfg(windows)]
+fn icon_font() -> Option<iced::Font> {
+    static F: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let fonts = std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    F.get_or_init(|| {
+        if fonts.join("SegoeIcons.ttf").exists() {
+            Some("Segoe Fluent Icons")
+        } else if fonts.join("segmdl2.ttf").exists() {
+            Some("Segoe MDL2 Assets")
+        } else {
+            None
+        }
+    })
+    .map(iced::Font::with_name)
+}
+#[cfg(not(windows))]
+fn icon_font() -> Option<iced::Font> {
+    None
+}
+
 /// Monochrome icon tinted with the theme's text colour.
-fn svg_icon(bytes: &'static [u8], size: f32) -> iced::widget::Svg<'static> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
+fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
+    if let Some(font) = icon_font() {
+        return text(icon.1).font(font).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into();
+    }
+    #[cfg(windows)]
+    return iced::widget::space::horizontal().width(Length::Fixed(size)).into();
+    #[cfg(not(windows))]
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(icon.0))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
+        .into()
 }
 
 fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
     let content: Element<_> = match icon {
-        Icon::Svg(b) => svg_icon(b, 20.0).into(),
-        Icon::Text(t) => text(t).size(15).into(),
+        Icon::Svg(b) => svg_icon(b, 20.0),
+        Icon::Text(t, glyph) => match icon_font() {
+            Some(f) => text(glyph).font(f).size(16).into(),
+            None => text(t).size(15).into(),
+        },
         Icon::Emoji(t) => emoji_text(t).size(17).into(),
-        Icon::Label(t) => text(t).size(13).into(),
+        Icon::Label(t) => text(t).size(14).into(),
     };
     let bar = container(iced::widget::space::horizontal())
         .width(Length::Fixed(16.0))
@@ -1070,12 +1143,69 @@ fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: 
         .padding([6, 10])
         .style(button::text)
         .on_press(msg);
-    iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
-fn icon_button(icon: &'static [u8], size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
+fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
     let b = button(svg_icon(icon, size)).padding(6).style(button::text).on_press(msg);
-    iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
+}
+
+/// The clipboard shortcut drawn as key caps next to the title.
+#[cfg(not(windows))]
+const ICON_TUX: &[u8] = include_bytes!("icons/tux.svg");
+
+/// The clipboard shortcut as it is set now: what the desktop assigned on Wayland, else our own setting.
+fn clipboard_shortcut(cfg: &Config) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(trigger) = crate::portal::clipboard_trigger() {
+        return trigger;
+    }
+    cfg.hotkey_clipboard.clone()
+}
+
+fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
+    let border = if dark { Color::from_rgb8(0x50, 0x50, 0x50) } else { Color::from_rgb8(0xC8, 0xC8, 0xC8) };
+    let cap = move |content: Element<'static, Message>| -> Element<'static, Message> {
+        container(content)
+            .center_x(Length::Shrink)
+            .center_y(Length::Fixed(15.0))
+            .width(Length::Shrink)
+            .padding([0, 3])
+            .style(move |_: &Theme| container::Style { border: Border { color: border, width: 1.0, radius: 3.0.into() }, ..Default::default() })
+            .into()
+    };
+    let caps = combo.split('+').map(|key| match key {
+        // Linux: the Tux key instead of the Windows logo.
+        #[cfg(not(windows))]
+        "Super" | "Win" | "Meta" | "Logo" => cap(
+            iced::widget::svg(iced::widget::svg::Handle::from_memory(ICON_TUX))
+                .width(9)
+                .height(10)
+                .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
+                .into(),
+        ),
+        #[cfg(windows)]
+        "Super" | "Win" | "Meta" | "Logo" => cap(text("Win").size(9).into()),
+        "Period" | "." => cap(text(".").size(10).into()),
+        "Comma" | "," => cap(text(",").size(10).into()),
+        k => cap(text(k.to_string()).size(9).into()),
+    });
+    row(caps).spacing(6).align_y(Alignment::Center).into()
+}
+
+/// Tooltip on a light/dark bubble with border and shadow like Windows 11.
+fn with_tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str, pos: iced::widget::tooltip::Position) -> Element<'a, Message> {
+    let bubble = container(text(label).size(12)).padding([5, 9]).style(|t: &Theme| {
+        let dark = t.palette().background.r < 0.5;
+        container::Style {
+            background: Some(Background::Color(if dark { Color::from_rgb8(0x2C, 0x2C, 0x2C) } else { Color::from_rgb8(0xF9, 0xF9, 0xF9) })),
+            border: Border { color: if dark { Color::from_rgb8(0x45, 0x45, 0x45) } else { Color::from_rgb8(0xE0, 0xE0, 0xE0) }, width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.18), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
+            ..Default::default()
+        }
+    });
+    iced::widget::tooltip(content, bubble, pos).gap(6).into()
 }
 
 fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> {

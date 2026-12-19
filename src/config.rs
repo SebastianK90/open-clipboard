@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+const LAYOUT: u32 = 2;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -24,17 +26,16 @@ pub struct Config {
     pub paste_delay_ms: u64,
     /// Linux: put the newest entry back when the clipboard becomes empty (source app closed).
     pub restore_empty_clipboard: bool,
-    /// Colour palette index 0..6, see ui::PALETTES.
-    pub palette: usize,
-    pub dark: bool,
-    /// Translucent, blurred panel background.
-    pub glass: bool,
     pub width: f32,
     pub height: f32,
     /// Skin tone index 0 (default yellow) ..= 5.
     pub skin_tone: u8,
     /// "auto" (system language), "de" or "en".
     pub language: String,
+    /// Bumped when the default panel size changes, so stored sizes from older versions are reset.
+    /// Missing in old files, hence 0 there instead of the struct default.
+    #[serde(default)]
+    pub layout: u32,
 }
 
 impl Default for Config {
@@ -50,13 +51,11 @@ impl Default for Config {
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
             restore_empty_clipboard: true,
-            palette: 0,
-            dark: true,
-            glass: false,
-            width: 380.0,
-            height: 500.0,
+            width: 360.0,
+            height: 400.0,
             skin_tone: 0,
             language: "auto".into(),
+            layout: LAYOUT,
         }
     }
 }
@@ -77,10 +76,18 @@ impl Config {
     pub fn load() -> Self {
         let path = config_dir().join("config.json");
         match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
-                Config::default()
-            }),
+            Ok(b) => {
+                let mut c: Config = serde_json::from_slice(&b).unwrap_or_else(|e| {
+                    eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
+                    Config::default()
+                });
+                if c.layout < LAYOUT {
+                    let d = Config::default();
+                    (c.width, c.height, c.layout) = (d.width, d.height, LAYOUT);
+                    c.save();
+                }
+                c
+            }
             Err(_) => {
                 let c = Config::default();
                 c.save();
@@ -92,5 +99,14 @@ impl Config {
     pub fn save(&self) {
         let path = config_dir().join("config.json");
         let _ = std::fs::write(path, serde_json::to_vec_pretty(self).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn old_config_has_layout_zero() {
+        let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
+        assert_eq!(c.layout, 0);
     }
 }

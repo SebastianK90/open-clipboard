@@ -10,6 +10,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 pub enum AppEvent {
     /// Show or hide the popup on the given panel.
     Toggle(Panel),
+    /// Open the popup on the settings page (tray menu, `settings` command).
+    Settings,
     Clipboard(Content),
     #[cfg_attr(windows, allow(dead_code))]
     ClipboardCleared,

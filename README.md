@@ -12,9 +12,10 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 - Emoji your font can't draw are **hidden** (no empty boxes).
 - **Pick several in a row**: Shift+click, right-click or Shift+Enter collects; click/Enter inserts everything.
 - **Resizable** panel (grip ◢ bottom right, size is remembered), drag it by the title row.
-- **Six colour palettes**, light/dark, optional **glass look**.
-- Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (⚙ → "Change", then press the combination).
+- Follows the system: **light/dark mode and accent colour** from Windows or KDE Plasma (`kdeglobals`).
+- Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (tray icon → Settings → "Change", then press the combination).
 - Password managers are respected (KeePass & co. mark secrets; they never enter the history).
+- **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
 
 Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
 
@@ -35,14 +36,14 @@ chmod +x open-clipboard-x86_64.AppImage
 
 On first start Plasma asks twice:
 
-1. **Shortcuts** (Meta+V, Meta+.) – confirm. Plasma already uses Meta+V for Klipper and Meta+. for its emoji selector: in *System Settings → Keyboard → Shortcuts* remove the shortcut from Klipper's "Show clipboard items at mouse position" and from "Emoji Selector", then use ⚙ → "Change in system" in open-clipboard.
+1. **Shortcuts** (Meta+V, Meta+.) – confirm. Plasma already uses Meta+V for Klipper and Meta+. for its emoji selector: in *System Settings → Keyboard → Shortcuts* remove the shortcut from Klipper's "Show clipboard items at mouse position" and from "Emoji Selector", then use tray icon → Settings → "Change in system" in open-clipboard.
 2. **"Control input devices"** (for auto-paste) – allow and tick **"Don't ask again"**. After that open-clipboard pastes without asking.
 
 ### How Wayland is handled
 
 Wayland lets normal apps neither read other apps' clipboard nor send keystrokes to other windows. open-clipboard therefore uses:
 
-- **Reading**: the `wlr-data-control` protocol (KWin, Hyprland, Sway …) – event driven, no polling, no helper processes.
+- **Reading**: the `ext-data-control` protocol (KWin 6.4+, newer wlroots) or `wlr-data-control` (Hyprland, Sway, older wlroots) – event driven, no polling, no helper processes.
 - **Pasting**: the **RemoteDesktop portal** (xdg-desktop-portal) sends Ctrl+V as keysyms, so it works with any keyboard layout. The one-time permission is kept as a restore token.
 - **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access:
   ```sh
@@ -54,7 +55,7 @@ Wayland lets normal apps neither read other apps' clipboard nor send keystrokes 
 Pre-authorize without a dialog (Plasma ≥ 6.3):
 `flatpak permission-set kde-authorized remote-desktop io.github.open_clipboard yes`
 
-Terminals (Konsole) paste with Ctrl+Shift+V: change "Paste keys" in ⚙ if you mostly paste there.
+Terminals (Konsole) paste with Ctrl+Shift+V: change "Paste keys" in the settings (tray icon → Settings) if you mostly paste there.
 
 ## Commands
 
@@ -62,6 +63,7 @@ Terminals (Konsole) paste with Ctrl+Shift+V: change "Paste keys" in ⚙ if you m
 open-clipboard            start in the background (if already running: show history)
 open-clipboard toggle     show/hide clipboard history
 open-clipboard emoji      show/hide the emoji panel
+open-clipboard settings   open the settings
 open-clipboard quit       quit
 open-clipboard autostart on|off
 ```
@@ -73,6 +75,6 @@ Settings: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipb
 ```sh
 cargo build --release                 # Linux or Windows natively
 ./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (needs appimagetool)
-./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64)
+./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64), packed with UPX if installed
 cargo test
 ```

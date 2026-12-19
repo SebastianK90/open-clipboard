@@ -1,4 +1,4 @@
-//! Wayland clipboard via wlr-data-control (supported by KWin, wlroots, Hyprland, ...).
+//! Wayland clipboard via ext-data-control (KWin 6.4+, newer wlroots) or wlr-data-control (older KWin, wlroots, Hyprland, ...).
 //! Event driven: the compositor tells us about every new selection, so no polling.
 //! We also serve our own selections from this thread (no helper processes).
 use super::encoded_to_content;
@@ -15,12 +15,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_registry, wl_seat::WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
-use wayland_protocols_wlr::data_control::v1::client::{
-    zwlr_data_control_device_v1::{self as device, ZwlrDataControlDeviceV1 as Device},
-    zwlr_data_control_manager_v1::ZwlrDataControlManagerV1 as Manager,
-    zwlr_data_control_offer_v1::{self as offer, ZwlrDataControlOfferV1 as Offer},
-    zwlr_data_control_source_v1::{self as source, ZwlrDataControlSourceV1 as Source},
-};
 
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/bmp", "image/x-bmp"];
@@ -43,6 +37,17 @@ pub fn set(c: Content) {
     }
 }
 
+macro_rules! backend {
+    ($m:ident, $global:literal, $max:literal, $($p:ident)::+, $dev:ident, $Dev:ident, $mgr:ident, $Mgr:ident, $off:ident, $Off:ident, $src:ident, $Src:ident) => {
+        mod $m {
+            use super::*;
+            use $($p)::+::{
+                $dev::{self as device, $Dev as Device},
+                $mgr::$Mgr as Manager,
+                $off::{self as offer, $Off as Offer},
+                $src::{self as source, $Src as Source},
+            };
+
 struct State {
     manager: Manager,
     device: Device,
@@ -59,7 +64,7 @@ pub fn start(restore_empty: bool) -> Result<(), String> {
     let (globals, queue): (_, EventQueue<State>) = registry_queue_init(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let seat: WlSeat = globals.bind(&qh, 1..=8, ()).map_err(|e| e.to_string())?;
-    let manager: Manager = globals.bind(&qh, 1..=2, ()).map_err(|_| "compositor lacks zwlr_data_control_manager_v1".to_string())?;
+    let manager: Manager = globals.bind(&qh, 1..=$max, ()).map_err(|_| format!("compositor lacks {}", $global))?;
     let device = manager.get_data_device(&seat, &qh, ());
     let (wake_r, wake_w) = UnixStream::pair().map_err(|e| e.to_string())?;
     wake_r.set_nonblocking(true).ok();
@@ -171,7 +176,7 @@ impl State {
 }
 
 fn deliver(c: Content) {
-    if !super::take_ignored(c.hash64()) {
+    if !crate::clip::take_ignored(c.hash64()) {
         events::send(AppEvent::Clipboard(c));
     }
 }
@@ -265,4 +270,20 @@ impl Dispatch<Source, Payload> for State {
             _ => {}
         }
     }
+}
+
+        }
+    };
+}
+
+backend!(ext, "ext_data_control_manager_v1", 1, wayland_protocols::ext::data_control::v1::client,
+    ext_data_control_device_v1, ExtDataControlDeviceV1, ext_data_control_manager_v1, ExtDataControlManagerV1,
+    ext_data_control_offer_v1, ExtDataControlOfferV1, ext_data_control_source_v1, ExtDataControlSourceV1);
+backend!(wlr, "zwlr_data_control_manager_v1", 2, wayland_protocols_wlr::data_control::v1::client,
+    zwlr_data_control_device_v1, ZwlrDataControlDeviceV1, zwlr_data_control_manager_v1, ZwlrDataControlManagerV1,
+    zwlr_data_control_offer_v1, ZwlrDataControlOfferV1, zwlr_data_control_source_v1, ZwlrDataControlSourceV1);
+
+/// Prefers the standard ext protocol; KWin before 6.4 and older wlroots only have the wlr one.
+pub fn start(restore_empty: bool) -> Result<(), String> {
+    ext::start(restore_empty).or_else(|e| wlr::start(restore_empty).map_err(|e2| format!("{e}; {e2}")))
 }
