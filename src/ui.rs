@@ -708,6 +708,7 @@ impl App {
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
                         crate::i18n::set(&self.cfg.language);
+                        crate::tray::relabel();
                     }
                 }
                 self.apply_settings();

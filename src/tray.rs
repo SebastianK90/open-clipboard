@@ -35,6 +35,22 @@ fn version_label() -> String {
     format!("open-clipboard {VERSION}")
 }
 
+#[cfg(windows)]
+thread_local! {
+    // Menu items aren't Send; the UI that relabels them runs on this (main) thread too.
+    static ITEMS: std::cell::RefCell<Vec<tray_icon::menu::MenuItem>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Re-reads the labels after a language switch.
+#[cfg(windows)]
+pub fn relabel() {
+    ITEMS.with(|v| {
+        for (item, (_, label)) in v.borrow().iter().zip(entries()) {
+            item.set_text(label);
+        }
+    });
+}
+
 /// Must run on the main thread before the event loop starts (Windows needs its message pump).
 #[cfg(windows)]
 pub fn start() {
@@ -47,7 +63,9 @@ pub fn start() {
         if id == "quit" {
             let _ = menu.append(&PredefinedMenuItem::separator());
         }
-        let _ = menu.append(&MenuItem::with_id(id, label, true, None));
+        let item = MenuItem::with_id(id, label, true, None);
+        let _ = menu.append(&item);
+        ITEMS.with(|v| v.borrow_mut().push(item));
     }
     let (data, w, h) = rgba();
     let built = TrayIconBuilder::new()
@@ -70,44 +88,59 @@ pub fn start() {
 }
 
 #[cfg(target_os = "linux")]
+struct LinuxTray;
+
+#[cfg(target_os = "linux")]
+static HANDLE: std::sync::OnceLock<ksni::blocking::Handle<LinuxTray>> = std::sync::OnceLock::new();
+
+/// Re-reads the labels after a language switch (the host fetches the menu again).
+#[cfg(target_os = "linux")]
+pub fn relabel() {
+    if let Some(h) = HANDLE.get() {
+        h.update(|_| {});
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ksni::Tray for LinuxTray {
+    fn id(&self) -> String {
+        "open-clipboard".into()
+    }
+    fn title(&self) -> String {
+        version_label()
+    }
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        let (mut data, w, h) = rgba();
+        for px in data.chunks_exact_mut(4) {
+            px.rotate_right(1); // RGBA -> ARGB
+        }
+        vec![ksni::Icon { width: w as i32, height: h as i32, data }]
+    }
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip { title: version_label(), ..Default::default() }
+    }
+    fn activate(&mut self, _x: i32, _y: i32) {
+        events::send(AppEvent::Toggle(Panel::Clipboard));
+    }
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::StandardItem;
+        let mut items: Vec<ksni::MenuItem<Self>> = vec![StandardItem { label: version_label(), enabled: false, ..Default::default() }.into(), ksni::MenuItem::Separator];
+        for (id, label) in entries() {
+            if id == "quit" {
+                items.push(ksni::MenuItem::Separator);
+            }
+            items.push(StandardItem { label, activate: Box::new(move |_: &mut Self| on_menu(id)), ..Default::default() }.into());
+        }
+        items
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn start() {
     use ksni::blocking::TrayMethods;
-    struct Tray;
-    impl ksni::Tray for Tray {
-        fn id(&self) -> String {
-            "open-clipboard".into()
-        }
-        fn title(&self) -> String {
-            version_label()
-        }
-        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let (mut data, w, h) = rgba();
-            for px in data.chunks_exact_mut(4) {
-                px.rotate_right(1); // RGBA -> ARGB
-            }
-            vec![ksni::Icon { width: w as i32, height: h as i32, data }]
-        }
-        fn tool_tip(&self) -> ksni::ToolTip {
-            ksni::ToolTip { title: version_label(), ..Default::default() }
-        }
-        fn activate(&mut self, _x: i32, _y: i32) {
-            events::send(AppEvent::Toggle(Panel::Clipboard));
-        }
-        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            use ksni::menu::StandardItem;
-            let mut items: Vec<ksni::MenuItem<Self>> = vec![StandardItem { label: version_label(), enabled: false, ..Default::default() }.into(), ksni::MenuItem::Separator];
-            for (id, label) in entries() {
-                if id == "quit" {
-                    items.push(ksni::MenuItem::Separator);
-                }
-                items.push(StandardItem { label, activate: Box::new(move |_: &mut Self| on_menu(id)), ..Default::default() }.into());
-            }
-            items
-        }
-    }
     // Without a tray host (plain sway, GNOME without extension) the app keeps working without it.
-    match Tray.spawn() {
-        Ok(handle) => std::mem::forget(handle),
+    match LinuxTray.spawn() {
+        Ok(handle) => _ = HANDLE.set(handle),
         Err(e) => eprintln!("open-clipboard: tray icon: {e}"),
     }
 }
