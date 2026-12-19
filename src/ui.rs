@@ -80,8 +80,9 @@ pub enum Message {
     CatScrolled(f32, f32),
     CatStep(f32),
     GifProvider(&'static str),
-    GifKeyInput(usize, String),
-    GifKeySave(usize),
+    GifKeyInput(String),
+    GifKeySave,
+    GifKeyDelete,
     GifKeyStatus(usize, Result<bool, String>),
 }
 
@@ -108,7 +109,7 @@ pub struct App {
     /// System light/dark mode and accent colour, read again on every opening.
     look: crate::system::Look,
     /// Typed but not yet saved API keys, and whether a key is stored, per GIF provider.
-    gif_input: [String; 2],
+    gif_input: String,
     gif_stored: [Option<Result<bool, String>>; 2],
 }
 
@@ -259,6 +260,10 @@ fn history_view_items(app: &App) -> Vec<&history::Item> {
 }
 
 impl App {
+    fn gif_index(&self) -> usize {
+        GIF_PROVIDERS.iter().position(|p| p.0 == self.cfg.gif_provider).unwrap_or(0)
+    }
+
     fn save_history(&self) {
         let bytes = self.history.snapshot(self.cfg.persist_history);
         std::thread::spawn(move || history::write_atomic(bytes));
@@ -566,15 +571,22 @@ impl App {
             Message::GifProvider(name) => {
                 self.cfg.gif_provider = GIF_PROVIDERS.iter().find(|p| p.1 == name).map_or("giphy", |p| p.0).into();
                 self.cfg.save();
+                self.gif_input.clear();
                 Task::none()
             }
-            Message::GifKeyInput(i, s) => {
-                self.gif_input[i] = s;
+            Message::GifKeyInput(s) => {
+                self.gif_input = s;
                 Task::none()
             }
-            Message::GifKeySave(i) => {
-                let key = std::mem::take(&mut self.gif_input[i]);
+            Message::GifKeySave if !self.gif_input.trim().is_empty() => {
+                let key = std::mem::take(&mut self.gif_input);
+                let i = self.gif_index();
                 Task::perform(secrets::set_key(GIF_PROVIDERS[i].0, key), move |r| Message::GifKeyStatus(i, r))
+            }
+            Message::GifKeySave => Task::none(),
+            Message::GifKeyDelete => {
+                let i = self.gif_index();
+                Task::perform(secrets::delete_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r))
             }
             Message::GifKeyStatus(i, r) => {
                 self.gif_stored[i] = Some(r);
@@ -1036,28 +1048,36 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center),
         );
-        for (i, (_, name)) in GIF_PROVIDERS.iter().enumerate() {
-            let state = match &self.gif_stored[i] {
-                Some(Ok(true)) => t("gespeichert", "stored").to_string(),
-                Some(Ok(false)) => t("nicht gesetzt", "not set").to_string(),
-                Some(Err(e)) => e.clone(),
-                None => "…".into(),
-            };
-            col = col.push(
+        let i = self.gif_index();
+        let stored = matches!(self.gif_stored[i], Some(Ok(true)));
+        let state = match &self.gif_stored[i] {
+            Some(Ok(true)) => t("Key ist gespeichert", "Key is stored").to_string(),
+            Some(Ok(false)) => t("Kein Key gespeichert", "No key stored").to_string(),
+            Some(Err(e)) => e.clone(),
+            None => "…".into(),
+        };
+        col = col
+            .push(
                 row![
-                    text(format!("{name} API-Key")).width(Length::Fixed(130.0)),
-                    text_input(t("Neuer Key (leer = löschen)", "New key (empty = delete)"), &self.gif_input[i])
+                    text("API-Key").width(Length::Fixed(130.0)),
+                    text_input(if stored { t("Neuer Key ersetzt den alten", "A new key replaces the old one") } else { t("API-Key eingeben", "Enter API key") }, &self.gif_input)
                         .secure(true)
                         .size(12)
-                        .on_input(move |s| Message::GifKeyInput(i, s))
-                        .on_submit(Message::GifKeySave(i)),
-                    button(text(t("Speichern", "Save")).size(12)).on_press(Message::GifKeySave(i)),
+                        .on_input(Message::GifKeyInput)
+                        .on_submit(Message::GifKeySave),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .push(text(state).size(11));
-        }
+            .push(
+                row![
+                    text(state).size(11).width(Length::Fill),
+                    button(text(t("Speichern", "Save")).size(12)).on_press_maybe((!self.gif_input.trim().is_empty()).then_some(Message::GifKeySave)),
+                    button(text(t("Löschen", "Delete")).size(12)).style(button::secondary).on_press_maybe(stored.then_some(Message::GifKeyDelete)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
         col = col.push(
             text(if cfg!(windows) {
                 t("Keys liegen in der Windows-Anmeldeinformationsverwaltung.", "Keys are kept in Windows Credential Manager.")

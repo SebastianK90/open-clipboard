@@ -31,19 +31,16 @@ pub async fn has_key(name: &'static str) -> Result<bool, String> {
     .await
 }
 
-/// Stores the key; an empty key deletes it.
+/// Stores the key. Returns whether a key is stored afterwards.
 pub async fn set_key(name: &'static str, key: String) -> Result<bool, String> {
-    off_thread(move || {
-        let e = entry(name)?;
-        let key = key.trim();
-        if key.is_empty() {
-            match e.delete_credential() {
-                Ok(()) | Err(Error::NoEntry) => Ok(false),
-                Err(err) => Err(err),
-            }
-        } else {
-            e.set_password(key).map(|()| true)
-        }
+    off_thread(move || entry(name)?.set_password(key.trim()).map(|()| true)).await
+}
+
+/// Removes the key from the credential store.
+pub async fn delete_key(name: &'static str) -> Result<bool, String> {
+    off_thread(move || match entry(name)?.delete_credential() {
+        Ok(()) | Err(Error::NoEntry) => Ok(false),
+        Err(e) => Err(e),
     })
     .await
 }
@@ -57,4 +54,18 @@ pub async fn get_key(name: &'static str) -> Result<Option<String>, String> {
         Err(e) => Err(e),
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    /// Needs a running credential store, so it only runs on request: `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn key_roundtrip() {
+        assert_eq!(super::set_key("selftest", " abc123 ".into()).await, Ok(true));
+        assert_eq!(super::get_key("selftest").await, Ok(Some("abc123".into())));
+        assert_eq!(super::has_key("selftest").await, Ok(true));
+        assert_eq!(super::delete_key("selftest").await, Ok(false));
+        assert_eq!(super::has_key("selftest").await, Ok(false));
+    }
 }
