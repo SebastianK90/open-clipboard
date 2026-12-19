@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-const LAYOUT: u32 = 2;
+const LAYOUT: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -55,7 +55,7 @@ impl Default for Config {
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
             restore_empty_clipboard: true,
-            width: 360.0,
+            width: 361.33334,
             height: 400.0,
             skin_tone: 0,
             language: "auto".into(),

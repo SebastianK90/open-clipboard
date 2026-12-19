@@ -962,7 +962,7 @@ impl App {
 
     pub fn style(&self, theme: &Theme) -> iced::theme::Style {
         let p = theme.palette();
-        iced::theme::Style { background_color: p.background, text_color: p.text }
+        iced::theme::Style { background_color: panel_bg(self.look.dark), text_color: p.text }
     }
 
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
@@ -1002,9 +1002,12 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_: &Theme| {
-                let bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
+                let bg = panel_bg(dark);
                 let border = if dark { Color::from_rgb8(0x3A, 0x3A, 0x3A) } else { Color::from_rgb8(0xD8, 0xD8, 0xD8) };
-                container::Style { background: Some(Background::Color(bg)), border: Border { color: border, width: 1.0, radius: 8.0.into() }, ..Default::default() }
+                // The window itself is square (tiny-skia has no transparent windows), so a rounded
+                // border would leave corner pixels; on Windows DWM rounds the window and draws its own border.
+                let border = if cfg!(windows) { Border::default() } else { Border { color: border, width: 1.0, radius: 0.0.into() } };
+                container::Style { background: Some(Background::Color(bg)), border, ..Default::default() }
             })
             .into()
     }
@@ -1739,6 +1742,11 @@ fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
         k => cap(text(k.to_string()).size(9).into()),
     });
     row(caps).spacing(6).align_y(Alignment::Center).into()
+}
+
+/// Background of the whole panel, like Win+V.
+fn panel_bg(dark: bool) -> Color {
+    if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) }
 }
 
 /// Tooltip on a light/dark bubble with border and shadow like Windows 11.
