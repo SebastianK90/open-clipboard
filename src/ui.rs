@@ -725,7 +725,7 @@ impl App {
                 (Icon::Svg(ICON_HOME), t("Start", "Home"), Tab::Home, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_SMILEY), "Emoji", Tab::Emoji, self.cfg.emoji_enabled),
                 (Icon::Text(";-)", '\u{ED59}'), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
-                (Icon::Text("Ω", '\u{ED58}'), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
+                (Icon::Text("Ω", '\u{F6BA}'), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_CLIPBOARD), t("Zwischenablage", "Clipboard"), Tab::Clipboard, self.cfg.clipboard_enabled),
             ] {
                 if on {
@@ -921,7 +921,7 @@ impl App {
     fn tone_button(&self) -> Element<'_, Message> {
         let tone = self.cfg.skin_tone as usize % SKIN_TONES.len();
         let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(button::text).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
-        iced::widget::tooltip(b, text(t("Hautton", "Skin tone")).size(12), iced::widget::tooltip::Position::Left).into()
+        with_tip(b, t("Hautton", "Skin tone"), iced::widget::tooltip::Position::Left).into()
     }
 
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
@@ -968,7 +968,7 @@ impl App {
                 .height(Length::Fixed(28.0))
                 .style(move |_: &Theme, _| button::Style { background: Some(Background::Color(color)), text_color: Color::WHITE, border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })
                 .on_press(Message::Set(Setting::Palette(i)));
-            iced::widget::tooltip(b, text(palette_name(i)).size(12), iced::widget::tooltip::Position::Bottom).into()
+            with_tip(b, palette_name(i), iced::widget::tooltip::Position::Bottom).into()
         }))
         .spacing(6);
         let mut col = column![
@@ -1084,8 +1084,8 @@ const ICON_PIN_FILLED: Ico = Ico(include_bytes!("icons/pin_filled.svg"), '\u{E84
 const ICON_TRASH: Ico = Ico(include_bytes!("icons/trash.svg"), '\u{E74D}');
 const ICON_PASTE_TEXT: Ico = Ico(include_bytes!("icons/paste_text.svg"), '\u{E77F}');
 const ICON_BACK: Ico = Ico(include_bytes!("icons/back.svg"), '\u{E72B}');
-const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{E823}');
-const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{ED5A}');
+const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{ED5A}');
+const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
 const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
 const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
 const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
@@ -1153,12 +1153,12 @@ fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: 
         .padding([6, 10])
         .style(button::text)
         .on_press(msg);
-    iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
 fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
     let b = button(svg_icon(icon, size)).padding(6).style(button::text).on_press(msg);
-    iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
 /// The shortcut drawn as key caps next to the title, like Windows shows "⊞ ." there.
@@ -1183,6 +1183,20 @@ fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
         k => cap(text(k.to_string()).size(9).into()),
     });
     row(caps).spacing(6).align_y(Alignment::Center).into()
+}
+
+/// Tooltip on a light/dark bubble with border and shadow like Windows 11.
+fn with_tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str, pos: iced::widget::tooltip::Position) -> Element<'a, Message> {
+    let bubble = container(text(label).size(12)).padding([5, 9]).style(|t: &Theme| {
+        let dark = t.palette().background.r < 0.5;
+        container::Style {
+            background: Some(Background::Color(if dark { Color::from_rgb8(0x2C, 0x2C, 0x2C) } else { Color::from_rgb8(0xF9, 0xF9, 0xF9) })),
+            border: Border { color: if dark { Color::from_rgb8(0x45, 0x45, 0x45) } else { Color::from_rgb8(0xE0, 0xE0, 0xE0) }, width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.18), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
+            ..Default::default()
+        }
+    });
+    iced::widget::tooltip(content, bubble, pos).gap(6).into()
 }
 
 fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> {

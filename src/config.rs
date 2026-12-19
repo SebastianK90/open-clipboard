@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+const LAYOUT: u32 = 2;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -35,6 +37,10 @@ pub struct Config {
     pub skin_tone: u8,
     /// "auto" (system language), "de" or "en".
     pub language: String,
+    /// Bumped when the default panel size changes, so stored sizes from older versions are reset.
+    /// Missing in old files, hence 0 there instead of the struct default.
+    #[serde(default)]
+    pub layout: u32,
 }
 
 impl Default for Config {
@@ -57,6 +63,7 @@ impl Default for Config {
             height: 400.0,
             skin_tone: 0,
             language: "auto".into(),
+            layout: LAYOUT,
         }
     }
 }
@@ -82,10 +89,10 @@ impl Config {
                     eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
                     Config::default()
                 });
-                // Earlier versions stored their default sizes; move them to the Win+V size.
-                if matches!((c.width, c.height), (380.0, 500.0) | (360.0, 460.0)) {
+                if c.layout < LAYOUT {
                     let d = Config::default();
-                    (c.width, c.height) = (d.width, d.height);
+                    (c.width, c.height, c.layout) = (d.width, d.height, LAYOUT);
+                    c.save();
                 }
                 c
             }
@@ -100,5 +107,14 @@ impl Config {
     pub fn save(&self) {
         let path = config_dir().join("config.json");
         let _ = std::fs::write(path, serde_json::to_vec_pretty(self).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn old_config_has_layout_zero() {
+        let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
+        assert_eq!(c.layout, 0);
     }
 }
