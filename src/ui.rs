@@ -1519,10 +1519,16 @@ impl App {
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
         let s = e.with_tone(tone);
         let dark = self.look.dark;
-        let (label, height, tile) = match e.kind {
-            Kind::Emoji => (emoji_text(s).size(28), 52.0, false),
-            Kind::Kaomoji => (text(s).size(13), 32.0, true),
-            Kind::Symbol => (text(s).size(17), 44.0, true),
+        let (label, height, tile): (Element<'_, Message>, f32, bool) = match e.kind {
+            #[cfg(windows)]
+            Kind::Emoji => match flag_handle(s) {
+                Some(h) => (image(h).width(Length::Fixed(28.0)).height(Length::Fixed(28.0)).into(), 52.0, false),
+                None => (emoji_text(s).size(28).into(), 52.0, false),
+            },
+            #[cfg(not(windows))]
+            Kind::Emoji => (emoji_text(s).size(28).into(), 52.0, false),
+            Kind::Kaomoji => (text(s).size(13).into(), 32.0, true),
+            Kind::Symbol => (text(s).size(17).into(), 44.0, true),
         };
         let b = button(container(label).center(Length::Fill))
             .width(Length::Fill)
@@ -1706,6 +1712,55 @@ fn emoji_text<'a>(s: &'a str) -> iced::widget::Text<'a> {
     match catalog::get().emoji_font {
         Some(f) => text(s).font(iced::Font::with_name(f)),
         None => text(s),
+    }
+}
+
+/// Windows' Segoe UI Emoji omits country flag graphics and renders two-letter codes instead.
+/// Slice each flag from a compact 36×36 Noto Color Emoji sprite sheet once on demand.
+#[cfg(any(windows, test))]
+fn flag_handle(s: &str) -> Option<image::Handle> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<&'static str, image::Handle>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        const PNG: &[u8] = include_bytes!("icons/flags.png");
+        const LIST: &str = include_str!("icons/flags.txt");
+        const W: u32 = 36;
+        const H: u32 = 36;
+        const COLS: u32 = 16;
+        let Ok(sheet) = ::image::load_from_memory(PNG) else { return HashMap::new() };
+        let rgba = sheet.into_rgba8();
+        let sw = rgba.width();
+        let raw = rgba.as_raw();
+        let mut map = HashMap::new();
+        for (i, flag) in LIST.lines().enumerate() {
+            let (col, row) = ((i as u32) % COLS, (i as u32) / COLS);
+            let mut tile = Vec::with_capacity((W * H * 4) as usize);
+            for y in 0..H {
+                let start = (((row * H + y) * sw + col * W) * 4) as usize;
+                let end = start + (W * 4) as usize;
+                if end <= raw.len() {
+                    tile.extend_from_slice(&raw[start..end]);
+                }
+            }
+            if tile.len() == (W * H * 4) as usize {
+                map.insert(flag, image::Handle::from_rgba(W, H, tile));
+            }
+        }
+        map
+    })
+    .get(s)
+    .cloned()
+}
+
+#[cfg(test)]
+mod flag_tests {
+    #[test]
+    fn flag_atlas_contains_country_and_zwj_flags() {
+        assert!(super::flag_handle("🇩🇪").is_some());
+        assert!(super::flag_handle("🇺🇸").is_some());
+        assert!(super::flag_handle("🏳️‍🌈").is_some());
+        assert!(super::flag_handle("🏴󠁧󠁢󠁥󠁮󠁧󠁿").is_some());
+        assert!(super::flag_handle("😀").is_none());
     }
 }
 

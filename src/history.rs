@@ -117,6 +117,7 @@ impl History {
     pub fn load(keep_unpinned: bool) -> Self {
         let mut h: History = std::fs::read(Self::path())
             .ok()
+            .and_then(|b| unprotect(b))
             .and_then(|b| postcard::from_bytes(&b).ok())
             .unwrap_or_default();
         if !keep_unpinned {
@@ -137,6 +138,71 @@ impl History {
         };
         postcard::to_allocvec(&view).unwrap_or_default()
     }
+}
+
+/// Magic header for DPAPI-encrypted history files on Windows (allows migrating legacy plaintext files).
+#[cfg(windows)]
+const DPAPI_MAGIC: &[u8; 4] = b"OCDP";
+
+#[cfg(windows)]
+fn protect(plain: Vec<u8>) -> Vec<u8> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
+    if plain.is_empty() || plain.len() > u32::MAX as usize {
+        return plain;
+    }
+    let input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) != 0
+    };
+    if !ok || output.pbData.is_null() {
+        return plain;
+    }
+    let mut out = Vec::with_capacity(DPAPI_MAGIC.len() + output.cbData as usize);
+    out.extend_from_slice(DPAPI_MAGIC);
+    unsafe {
+        out.extend_from_slice(std::slice::from_raw_parts(output.pbData, output.cbData as usize));
+        LocalFree(output.pbData.cast());
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn protect(plain: Vec<u8>) -> Vec<u8> {
+    plain
+}
+
+#[cfg(windows)]
+fn unprotect(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData};
+    let Some(cipher) = bytes.strip_prefix(DPAPI_MAGIC) else {
+        // Legacy unencrypted file from before DPAPI was added: load normally; next save encrypts it.
+        return Some(bytes);
+    };
+    if cipher.len() > u32::MAX as usize {
+        return None;
+    }
+    let input = CRYPT_INTEGER_BLOB { cbData: cipher.len() as u32, pbData: cipher.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) != 0
+    };
+    if !ok || output.pbData.is_null() {
+        return None;
+    }
+    let plain = unsafe {
+        let v = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        v
+    };
+    Some(plain)
+}
+
+#[cfg(not(windows))]
+fn unprotect(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    Some(bytes)
 }
 
 enum WriteCmd {
@@ -181,7 +247,7 @@ pub fn flush() {
 pub fn write_atomic(bytes: Vec<u8>) {
     let path = History::path();
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
+    if std::fs::write(&tmp, protect(bytes)).is_ok() {
         // Owner-only: the history can hold anything that was copied (also older files written 0644).
         #[cfg(unix)]
         let _ = std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600));
