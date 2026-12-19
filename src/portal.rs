@@ -161,17 +161,17 @@ async fn bind(bindings: Vec<(Combo, Panel)>) -> Result<(), String> {
     Ok(())
 }
 
-/// The emoji shortcut as the desktop actually assigned it (e.g. "Meta+."), shown next to the title.
-static EMOJI_TRIGGER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The clipboard shortcut as the desktop actually assigned it (e.g. "Meta+V"), shown next to the title.
+static CLIPBOARD_TRIGGER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn remember_triggers(list: &[ashpd::desktop::global_shortcuts::Shortcut]) {
-    if let Some(s) = list.iter().find(|s| s.id() == "emoji") {
-        *EMOJI_TRIGGER.lock().unwrap() = Some(s.trigger_description().to_string()).filter(|d| !d.is_empty());
+    if let Some(s) = list.iter().find(|s| s.id() == "clipboard") {
+        *CLIPBOARD_TRIGGER.lock().unwrap() = Some(s.trigger_description().to_string()).filter(|d| !d.is_empty());
     }
 }
 
-pub fn emoji_trigger() -> Option<String> {
-    EMOJI_TRIGGER.lock().unwrap().clone()
+pub fn clipboard_trigger() -> Option<String> {
+    CLIPBOARD_TRIGGER.lock().unwrap().clone()
 }
 
 /// Opens the desktop's own dialog for changing our shortcuts (portal v2, KDE supports it).

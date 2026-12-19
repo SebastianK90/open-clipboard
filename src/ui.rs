@@ -658,7 +658,7 @@ impl App {
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
         let title = row![
             text(t("Emojis und mehr", "Emoji and more")).size(12),
-            container(keycaps(&emoji_shortcut(&self.cfg), self.look.dark)).padding([0, 8]),
+            container(keycaps(&clipboard_shortcut(&self.cfg), self.look.dark)).padding([0, 8]),
             iced::widget::space::horizontal(),
             icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
         ]
@@ -1132,17 +1132,17 @@ fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element
     with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
-/// The shortcut drawn as key caps next to the title, like Windows shows "⊞ ." there.
+/// The clipboard shortcut drawn as key caps next to the title.
 #[cfg(not(windows))]
 const ICON_TUX: &[u8] = include_bytes!("icons/tux.svg");
 
-/// The emoji shortcut as it is set now: what the desktop assigned on Wayland, else our own setting.
-fn emoji_shortcut(cfg: &Config) -> String {
+/// The clipboard shortcut as it is set now: what the desktop assigned on Wayland, else our own setting.
+fn clipboard_shortcut(cfg: &Config) -> String {
     #[cfg(target_os = "linux")]
-    if let Some(trigger) = crate::portal::emoji_trigger() {
+    if let Some(trigger) = crate::portal::clipboard_trigger() {
         return trigger;
     }
-    cfg.hotkey_emoji.clone()
+    cfg.hotkey_clipboard.clone()
 }
 
 fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
@@ -1167,10 +1167,7 @@ fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
                 .into(),
         ),
         #[cfg(windows)]
-        "Super" | "Win" | "Meta" | "Logo" => {
-            let sq = || container(iced::widget::space::horizontal()).width(3.5).height(3.5).style(|t: &Theme| container::Style { background: Some(Background::Color(t.palette().text)), ..Default::default() });
-            cap(column![row![sq(), sq()].spacing(1), row![sq(), sq()].spacing(1)].spacing(1).padding([0, 1]).into())
-        }
+        "Super" | "Win" | "Meta" | "Logo" => cap(text("Win").size(9).into()),
         "Period" | "." => cap(text(".").size(10).into()),
         "Comma" | "," => cap(text(",").size(10).into()),
         k => cap(text(k.to_string()).size(9).into()),
