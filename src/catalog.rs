@@ -57,8 +57,14 @@ pub const EMOJI_GROUPS: [(&str, &str, &str); 9] = [
 
 pub const SYMBOL_GROUPS: [(&str, &str); 7] =
     [("Satzzeichen", "Punctuation"), ("Währung", "Currency"), ("Pfeile", "Arrows"), ("Mathe", "Math"), ("Latein", "Latin"), ("Griechisch", "Greek"), ("Sonstige", "Other")];
-pub const KAOMOJI_GROUPS: [(&str, &str); 6] =
-    [("Fröhlich", "Happy"), ("Liebe", "Love"), ("Traurig", "Sad"), ("Wütend", "Angry"), ("Tiere", "Animals"), ("Sonstige", "Other")];
+pub const KAOMOJI_GROUPS: [(&str, &str); 6] = [
+    ("Klassische ASCII-Emoticons", "Classic ASCII emoticons"),
+    ("Glücklich", "Happy"),
+    ("Gruß", "Greeting"),
+    ("Niedliches Verhalten", "Acting cute"),
+    ("Traurig", "Sad"),
+    ("Verärgert", "Angry"),
+];
 
 /// "symbol keywords" per line, grouped by blank-line separated blocks matching SYMBOL_GROUPS.
 const SYMBOLS: &str = "\
@@ -263,62 +269,408 @@ $ dollar
 ◇ diamond outline
 ";
 
-/// "kaomoji|keywords" per line, blocks match KAOMOJI_GROUPS.
+/// "kaomoji<TAB>keywords" per line, blocks match KAOMOJI_GROUPS. Order and text as in the Windows 11 panel.
 const KAOMOJI: &str = "\
-(＾▽＾)|happy smile froh
-(◕‿◕)|happy smile cute
-(≧▽≦)|happy excited
-ヽ(•‿•)ノ|happy cheer yay
-(*^‿^*)|happy blush
-＼(＾▽＾)／|happy celebrate party
-(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧|happy magic sparkle party
-(•̀ᴗ•́)و|determined yes fight
-(^_^)v|peace victory
-(✿◠‿◠)|happy flower cute
-٩(◕‿◕)۶|happy dance
+;)	classic ascii klassisch
+^_~	classic ascii klassisch
+;-)	classic ascii klassisch
+:)	classic ascii klassisch
+^_^	classic ascii klassisch
+^_____^	classic ascii klassisch
+:-)	classic ascii klassisch
+:D	classic ascii klassisch
+^0^	classic ascii klassisch
+:-D	classic ascii klassisch
+:P	classic ascii klassisch
+:-P	classic ascii klassisch
+;P	classic ascii klassisch
+:(	classic ascii klassisch
+:-(	classic ascii klassisch
+U_U	classic ascii klassisch
+:[	classic ascii klassisch
+>:(	classic ascii klassisch
+>\"<	classic ascii klassisch
+):	classic ascii klassisch
+:-O	classic ascii klassisch
+O.O	classic ascii klassisch
+OwO	classic ascii klassisch
+UwU	classic ascii klassisch
+:-()	classic ascii klassisch
+~_~	classic ascii klassisch
+^o^	classic ascii klassisch
+:-S	classic ascii klassisch
+<3	heart herz love liebe classic ascii klassisch
+^3^	classic ascii klassisch
+:-x	classic ascii klassisch
+:/	classic ascii klassisch
+X_X	classic ascii klassisch
+=/	classic ascii klassisch
+;(	classic ascii klassisch
+T_T	classic ascii klassisch
+;[	classic ascii klassisch
++_+	classic ascii klassisch
+O_O	classic ascii klassisch
+:O	classic ascii klassisch
+¬_¬	classic ascii klassisch
+;_;	classic ascii klassisch
+=.=	classic ascii klassisch
+;]	classic ascii klassisch
+^_+	classic ascii klassisch
+;O)	classic ascii klassisch
+:-]	classic ascii klassisch
+^.^	classic ascii klassisch
+=)	classic ascii klassisch
+:O)	classic ascii klassisch
+:-3	classic ascii klassisch
+=D	classic ascii klassisch
+:|	classic ascii klassisch
+-.-	classic ascii klassisch
+>_<	classic ascii klassisch
+:O(	classic ascii klassisch
+*_*	classic ascii klassisch
+=[	classic ascii klassisch
+8-)	classic ascii klassisch
+^^;	classic ascii klassisch
+:-*	classic ascii klassisch
+B-)	classic ascii klassisch
+=_=	classic ascii klassisch
+-0-	classic ascii klassisch
+:S	classic ascii klassisch
+$_$	classic ascii klassisch
+:-$	classic ascii klassisch
+>.<	classic ascii klassisch
+-_-	classic ascii klassisch
+> <	classic ascii klassisch
+:]	classic ascii klassisch
+^^	classic ascii klassisch
+=]	classic ascii klassisch
+;D	classic ascii klassisch
+^_-	classic ascii klassisch
+=P	classic ascii klassisch
+:'(	classic ascii klassisch
+Y.Y	classic ascii klassisch
+=(	classic ascii klassisch
 
-(♥ω♥)|love heart liebe
-(´｡• ᵕ •｡`) ♡|love cute heart
-(づ｡◕‿‿◕｡)づ|hug love umarmung
-(っ˘з(˘⌣˘ )|kiss love kuss
-(≧◡≦) ♡|love happy
-♡(ˆ⌣ˆԅ)|love heart
-(*˘︶˘*).｡*♡|love dreamy
+ヾ(≧▽≦*)o	happy glücklich froh
+φ(*￣0￣)	happy glücklich froh
+q(≧▽≦q)	happy glücklich froh
+ψ(｀∇´)ψ	happy glücklich froh
+（￣︶￣）↗　	happy glücklich froh
+*^____^*	happy glücklich froh
+(～￣▽￣)～	happy glücklich froh
+( •̀ ω •́ )✧	happy glücklich froh
+[]~(￣▽￣)~*	happy glücklich froh
+φ(゜▽゜*)♪	happy glücklich froh
+o(*^＠^*)o	happy glücklich froh
+O(∩_∩)O	happy glücklich froh
+(✿◡‿◡)	happy glücklich froh
+`(*>﹏<*)′	happy glücklich froh
+(*^▽^*)	happy glücklich froh
+（*＾-＾*）	happy glücklich froh
+(*^_^*)	happy glücklich froh
+(❁´◡`❁)	happy glücklich froh
+(≧∇≦)ﾉ	happy glücklich froh
+(´▽`ʃ♡ƪ)	happy glücklich froh
+(●ˇ∀ˇ●)	happy glücklich froh
+○( ＾皿＾)っ Hehehe…	happy glücklich froh
+(￣y▽￣)╭ Ohohoho.....	happy glücklich froh
+\\^o^/	happy glücklich froh
+(‾◡◝)	happy glücklich froh
+╰(*°▽°*)╯	happy glücklich froh
+(〃￣︶￣)人(￣︶￣〃)	happy glücklich froh
+o(*^▽^*)┛	happy glücklich froh
+o(*￣▽￣*)ブ	happy glücklich froh
+(^_-)db(-_^)	happy glücklich froh
+o(*￣▽￣*)ブ	happy glücklich froh
+♪(^∇^*)	happy glücklich froh
+(≧∀≦)ゞ	happy glücklich froh
+o(*￣︶￣*)o	happy glücklich froh
+--<-<-<@	happy glücklich froh
+(oﾟvﾟ)ノ	happy glücklich froh
+o(*≧▽≦)ツ┏━┓	happy glücklich froh
+(/≧▽≦)/	happy glücklich froh
+( $ _ $ )	happy glücklich froh
+(☆▽☆)	happy glücklich froh
+ヾ(＠⌒ー⌒＠)ノ	happy glücklich froh
+ㄟ(≧◇≦)ㄏ	happy glücklich froh
+o((>ω< ))o	happy glücklich froh
+( *︾▽︾)	happy glücklich froh
+ヾ(≧ ▽ ≦)ゝ	happy glücklich froh
+☆*: .｡. o(≧▽≦)o .｡.:*☆	happy glücklich froh
+(((o(*ﾟ▽ﾟ*)o)))	happy glücklich froh
+＼(((￣(￣(￣▽￣)￣)￣)))／	happy glücklich froh
+♪(´▽｀)	happy glücklich froh
+( *^-^)ρ(^0^* )	happy glücklich froh
+~~~///(^v^)\\\\\\~~~	happy glücklich froh
+(^///^)	happy glücklich froh
+(p≧w≦q)	happy glücklich froh
+o(*￣▽￣*)o	happy glücklich froh
+( •̀ ω •́ )y	happy glücklich froh
+(o゜▽゜)o☆	happy glücklich froh
+ƪ(˘⌣˘)ʃ	happy glücklich froh
 
-(╥﹏╥)|sad cry traurig weinen
-(ಥ﹏ಥ)|sad cry
-(;´༎ຶД༎ຶ`)|cry sob
-(｡•́︿•̀｡)|sad pout
-(´；ω；`)|sad tears
-(T_T)|cry sad
-(._.)|sad awkward
+ヾ(•ω•`)o	greeting gruß hallo hello
+\\(￣︶￣*\\))	greeting gruß hallo hello
+(* ￣3)(ε￣ *)	greeting gruß hallo hello
+－O－	greeting gruß hallo hello
+(*￣3￣)╭	greeting gruß hallo hello
+( ´･･)ﾉ(._.`)	greeting gruß hallo hello
+(｡･∀･)ﾉﾞ	greeting gruß hallo hello
+o(*￣▽￣*)ブ	greeting gruß hallo hello
+(_　_)。゜zｚＺ	greeting gruß hallo hello
+(ToT)/~~~	greeting gruß hallo hello
+(∪.∪ )...zzz	greeting gruß hallo hello
+!(*￣(￣　*)	greeting gruß hallo hello
+(￣o￣) . z Z	greeting gruß hallo hello
+(づ￣ 3￣)づ	greeting gruß hallo hello
+（＾∀＾●）ﾉｼ	greeting gruß hallo hello
+（づ￣3￣）づ╭❤️～	greeting gruß hallo hello
+\\(@^0^@)/	greeting gruß hallo hello
+ヾ(^▽^*)))	greeting gruß hallo hello
+(～﹃～)~zZ	greeting gruß hallo hello
+☆⌒(*＾-゜)v	greeting gruß hallo hello
+(￣o￣) . z Z	greeting gruß hallo hello
+(*￣;(￣ *)	greeting gruß hallo hello
+||ヽ(*￣▽￣*)ノミ|Ю	greeting gruß hallo hello
+☆⌒(*＾-゜)v	greeting gruß hallo hello
+(＾Ｕ＾)ノ~ＹＯ	greeting gruß hallo hello
+o(*°▽°*)o	greeting gruß hallo hello
+ヾ(￣▽￣) Bye~Bye~	greeting gruß hallo hello
+( ﾟдﾟ)つ Bye	greeting gruß hallo hello
+(๑•̀ㅂ•́)و✧	greeting gruß hallo hello
+(o゜▽゜)o☆	greeting gruß hallo hello
+(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧	happy magic sparkle party greeting gruß hallo hello
+(∩^o^)⊃━☆	greeting gruß hallo hello
+✪ ω ✪	greeting gruß hallo hello
+d=====(￣▽￣*)b	greeting gruß hallo hello
+＜（＾－＾）＞	greeting gruß hallo hello
+o(*￣▽￣*)o	greeting gruß hallo hello
+o(￣▽￣)ｄ	greeting gruß hallo hello
+(╹ڡ╹ )	greeting gruß hallo hello
+(u‿ฺu✿ฺ)	greeting gruß hallo hello
+♪(´▽｀)	greeting gruß hallo hello
+(╯▽╰ )	greeting gruß hallo hello
+ヽ(✿ﾟ▽ﾟ)ノ	greeting gruß hallo hello
+( •̀ .̫ •́ )✧	greeting gruß hallo hello
+(^^ゞ	greeting gruß hallo hello
+(＠＾０＾)	greeting gruß hallo hello
+（。＾▽＾）	greeting gruß hallo hello
+Ψ(￣∀￣)Ψ	greeting gruß hallo hello
+*★,°*:.☆(￣▽￣)/$:*.°★* 。	greeting gruß hallo hello
+o(≧∀≦)o	greeting gruß hallo hello
+(。・∀・)ノ	greeting gruß hallo hello
+~\\(≧▽≦)/~	greeting gruß hallo hello
+b(￣▽￣)d	greeting gruß hallo hello
+o(^▽^)o	greeting gruß hallo hello
+(👉ﾟヮﾟ)👉	greeting gruß hallo hello
+👈(ﾟヮﾟ👈)	greeting gruß hallo hello
+👈(⌒▽⌒)👉	greeting gruß hallo hello
+(¬‿¬)	smirk sly greeting gruß hallo hello
+(•_•)	greeting gruß hallo hello
+( •_•)>⌐■-■	greeting gruß hallo hello
+(⌐■_■)	cool sunglasses deal greeting gruß hallo hello
+ヾ(⌐■_■)ノ♪	greeting gruß hallo hello
+(▀̿Ĺ̯▀̿ ̿)	greeting gruß hallo hello
+＼(ﾟｰﾟ＼)	penguin dance greeting gruß hallo hello
+( ﾉ ﾟｰﾟ)ﾉ	greeting gruß hallo hello
 
-(╯°□°）╯︵ ┻━┻|angry table flip wütend tisch
-(ノಠ益ಠ)ノ彡┻━┻|angry rage table flip
-┬─┬ノ( º _ ºノ)|table put back calm
-(ಠ_ಠ)|disapproval look stare
-(¬_¬)|annoyed side eye
-(╬ Ò﹏Ó)|angry mad
-ლ(ಠ益ಠლ)|angry why
+(￣y▽,￣)╭ 	cute niedlich süß
+(o|o) 	cute niedlich süß
+(^人^)	cute niedlich süß
+§(*￣▽￣*)§	cute niedlich süß
+ψ(._. )>	cute niedlich süß
+(/▽＼)	cute niedlich süß
+(o′┏▽┓｀o) 	cute niedlich süß
+(*≧︶≦))(￣▽￣* )ゞ	cute niedlich süß
+(　o=^•ェ•)o　┏━┓	cute niedlich süß
+◑﹏◐	cute niedlich süß
+(○｀ 3′○)	cute niedlich süß
+(ಥ _ ಥ)	cute niedlich süß
+(⓿_⓿)	cute niedlich süß
+(❤️´艸｀❤️)	cute niedlich süß
+(ง •_•)ง	cute niedlich süß
+ผ(•̀_•́ผ)	cute niedlich süß
+（〃｀ 3′〃）	cute niedlich süß
+(●'◡'●)	cute niedlich süß
+(. ❛ ᴗ ❛.)	cute niedlich süß
+ლ(╹◡╹ლ)	cute niedlich süß
+o(〃＾▽＾〃)o	cute niedlich süß
+(。・ω・。)	cute niedlich süß
+(>'-'<)	cute niedlich süß
+(✿◠‿◠)	happy flower cute cute niedlich süß
+(ﾉ*ФωФ)ﾉ	cute niedlich süß
+ˋ( ° ▽、° ) 	cute niedlich süß
+(*/ω＼*)	cute niedlich süß
+=￣ω￣=	cute niedlich süß
+ο(=•ω＜=)ρ⌒☆	cute niedlich süß
+(✿◕‿◕✿)	cute niedlich süß
+✍️(◔◡◔)	cute niedlich süß
+(★‿★)	cute niedlich süß
+╰(￣ω￣ｏ)	cute niedlich süß
+~(￣▽￣)~*	cute niedlich süß
+〜(￣▽￣〜)	cute niedlich süß
+(〜￣▽￣)〜	cute niedlich süß
+(～o￣3￣)～	cute niedlich süß
+(っ´Ι`)っ	cute niedlich süß
+ԅ(¯﹃¯ԅ)	cute niedlich süß
+(￣﹃￣)	cute niedlich süß
+༼ つ ◕_◕ ༽つ	cute niedlich süß
+o(*////▽////*)q	cute niedlich süß
+(^///^)	cute niedlich süß
+(/ω＼*)……… (/ω•＼*)	cute niedlich süß
+(o゜▽゜)o☆	cute niedlich süß
+( ‵▽′)ψ	cute niedlich süß
+( ﹁ ﹁ ) ~→	cute niedlich süß
+(❤️ ω ❤️)	heart herz love liebe cute niedlich süß
+(★ ω ★)	cute niedlich süß
+ヽ(￣ω￣(￣ω￣〃)ゝ	cute niedlich süß
+*(੭*ˊᵕˋ)੭*ଘ	cute niedlich süß
+┏ (゜ω゜)=👉	cute niedlich süß
+U•ェ•*U	dog hund animal tier cute niedlich süß
+（￣。。￣）	cute niedlich süß
+(°°)～	cute niedlich süß
+m( =∩王∩= )m	cute niedlich süß
+o(=•ェ•=)m	cute niedlich süß
+(‧‧)nnn	cute niedlich süß
+\\(0^◇^0)/	cute niedlich süß
+~o( =∩ω∩= )m	cute niedlich süß
+--\\(˙<>˙)/--	cute niedlich süß
+( ఠൠఠ )ﾉ	cute niedlich süß
+≡[。。]≡	cute niedlich süß
+(:≡	cute niedlich süß
+．<{=．．．．	cute niedlich süß
+ฅʕ•̫͡•ʔฅ	cute niedlich süß
+( ◍•㉦•◍ )	cute niedlich süß
+(◉Θ◉)	bird vogel animal tier cute niedlich süß
+ϵ( ‘Θ’ )϶	bird vogel animal tier cute niedlich süß
+( ⓛ ω ⓛ *)	cute niedlich süß
+(*✧×✧*)	cute niedlich süß
+(^◕.◕^)	cat katze animal tier cute niedlich süß
+ᓚᘏᗢ	cat katze animal tier cute niedlich süß
+~(=^‥^)ノ	cat katze animal tier cute niedlich süß
+/ᐠ｡ꞈ｡ᐟ\\	cat katze animal tier cute niedlich süß
+(^._.^)ﾉ	cat katze animal tier cute niedlich süß
+(^・ω・^ )	cat katze animal tier cute niedlich süß
+(ʘᴥʘ)	cute niedlich süß
+( ¯(∞)¯ )	cute niedlich süß
+(￣(工)￣)	bear bär animal tier cute niedlich süß
+<。)#)))≦	fish fisch animal tier cute niedlich süß
+(:◎)≡	cute niedlich süß
+^(*￣(oo)￣)^	pig schwein animal tier cute niedlich süß
+(ʘ ʖ̯ ʘ)	cute niedlich süß
+(ʘ ͟ʖ ʘ)	cute niedlich süß
+(ʘ ͜ʖ ʘ)	cute niedlich süß
+( ͡• ͜ʖ ͡• )	cute niedlich süß
+( ͠° ͟ʖ ͡°)	cute niedlich süß
+( ͡° ͜ʖ ͡°)	lenny lenny face smirk cute niedlich süß
+( ͡~ ͜ʖ ͡°)	cute niedlich süß
+( ͡ಠ ʖ̯ ͡ಠ)	cute niedlich süß
+( ఠ ͟ʖ ఠ)	cute niedlich süß
+( ͡°( ͡° ͜ʖ( ͡° ͜ʖ ͡°)ʖ ͡°) ͡°)	cute niedlich süß
+¯\\_( ͡° ͜ʖ ͡°)_/¯	shrug lenny cute niedlich süß
+¯\\_(ツ)_/¯	shrug achselzucken cute niedlich süß
 
-(=^･ω･^=)|cat katze
-ฅ^•ﻌ•^ฅ|cat paws katze
-ʕ•ᴥ•ʔ|bear bär
-ʕ •̀ ω •́ ʔ|bear
-(•ㅅ•)|bunny hase
-∪･ω･∪|dog hund
-＼(ﾟｰﾟ＼)|penguin dance
+/_ \\	sad traurig
+（；´д｀）ゞ	sad traurig
+＞﹏＜	sad traurig
+(っ °Д °;)っ	sad traurig
+(￣ ‘i ￣;)	sad traurig
+( *^-^)ρ(*╯^╰)	sad traurig
+＞︿＜	sad traurig
+o(￣┰￣*)ゞ	sad traurig
+(ノへ￣、)	sad traurig
+<(＿　＿)>	sad traurig
+(#｀-_ゝ-)	sad traurig
+（＞人＜；）	sad traurig
+{{{(>_<)}}}	sad traurig
+~(>_<。)＼	sad traurig
+≡(▔﹏▔)≡	sad traurig
+.·´¯`(>▂<)´¯`·. 	sad traurig
+(#_<-)	sad traurig
+⊙﹏⊙∥	sad traurig
+ヽ(*。>Д<)o゜	sad traurig
+/(ㄒoㄒ)/~~	sad traurig
+(;´༎ຶД༎ຶ`)	cry sob sad traurig
+::>_<::	sad traurig
+╯︿╰	sad traurig
+இ௰இ	sad traurig
+(┬┬﹏┬┬)	sad traurig
+(´。＿。｀)	sad traurig
+(˘･_･˘)	sad traurig
+(；′⌒`)	sad traurig
+≧ ﹏ ≦	sad traurig
+〒▽〒	sad traurig
+━((*′д｀)爻(′д｀*))━!!!!	sad traurig
+(T_T)	cry sad sad traurig
+(≧﹏ ≦)	sad traurig
+(′д｀ )…彡…彡	sad traurig
+<( _ _ )>	sad traurig
+o(TヘTo)	sad traurig
+~~>_<~~	sad traurig
+┗( T﹏T )┛	sad traurig
+(。﹏。*)	sad traurig
+X﹏X	sad traurig
+ಥ_ಥ	sad traurig
 
-¯\\_(ツ)_/¯|shrug egal whatever
-( ͡° ͜ʖ ͡°)|lenny face smirk
-(☞ﾟヮﾟ)☞|point you
-(⌐■_■)|cool sunglasses deal
-ᕦ(ò_óˇ)ᕤ|strong flex muscle stark
-(¬‿¬)|smirk sly
-(°ロ°) !|surprised shock
-(⊙_⊙)|shock stare
-(-_-) zzZ|sleep schlafen tired
-(っ˘ڡ˘ς)|yummy food lecker
+o((>ω< ))o	angry verärgert wütend
+╰（‵□′）╯	angry verärgert wütend
+(～￣(OO)￣)ブ	angry verärgert wütend
+o(≧口≦)o	angry verärgert wütend
+(╬▔皿▔)╯	angry verärgert wütend
+(⊙x⊙;)	angry verärgert wütend
+￣へ￣	angry verärgert wütend
+（︶^︶）	angry verärgert wütend
+( ˘︹˘ )	angry verärgert wütend
+(* ￣︿￣)	angry verärgert wütend
+ヽ（≧□≦）ノ	angry verärgert wütend
+╚(•⌂•)╝	angry verärgert wütend
+╰(艹皿艹 )	angry verärgert wütend
+___*( ￣皿￣)/#____	angry verärgert wütend
+(￣ε(#￣)☆╰╮o(￣皿￣///)	angry verärgert wütend
+<( ￣^￣)(θ(θ☆( >_<	angry verärgert wütend
+(￣ε(#￣)	angry verärgert wütend
+╰（‵□′）╯	angry verärgert wütend
+(°ロ°)	angry verärgert wütend
+(ﾟДﾟ*)ﾉ	angry verärgert wütend
+○|￣|_ =3	angry verärgert wütend
+┗|｀O′|┛	angry verärgert wütend
+(′д｀σ)σ	angry verärgert wütend
+(ノ｀Д)ノ	angry verärgert wütend
+(￢︿̫̿￢☆)	angry verärgert wütend
+～(　TロT)σ	angry verärgert wütend
+(〃＞目＜)	angry verärgert wütend
+(///￣皿￣)○～	angry verärgert wütend
+<( ‵□′)>───Ｃε(┬﹏┬)3	angry verärgert wütend
+<( ‵□′)───C＜─___-)||	angry verärgert wütend
+ε=( o｀ω′)ノ	angry verärgert wütend
+(ｏ ‵-′)ノ”(ノ﹏<。)	angry verärgert wütend
+ヾ(≧へ≦)〃	angry verärgert wütend
+(╯▔皿▔)╯	angry verärgert wütend
+щ(゜ロ゜щ)	angry verärgert wütend
+(σ｀д′)σ	angry verärgert wütend
+(►__◄)	angry verärgert wütend
+ᕦ(ò_óˇ)ᕤ	strong flex muscle stark angry verärgert wütend
+ヽ(゜▽゜　)－C<(/;◇;)/~	angry verärgert wütend
+(╯‵□′)╯︵┻━┻	angry verärgert wütend
+┳━┳ ノ( ゜-゜ノ)	angry verärgert wütend
+(╯°□°）╯︵ ┻━┻	angry table flip wütend tisch angry verärgert wütend
+(ヘ･_･)ヘ┳━┳	angry verärgert wütend
+┻━┻ ︵ ＼( °□° )／ ︵ ┻━┻	angry verärgert wütend
+┻━┻ ︵ヽ(`Д´)ﾉ︵ ┻━┻	angry verärgert wütend
+o(一︿一+)o	angry verärgert wütend
+(￣﹏￣；)	angry verärgert wütend
+(ㆆ_ㆆ)	angry verärgert wütend
+ಠ_ಠ	angry verärgert wütend
+┌( ಠ_ಠ)┘	angry verärgert wütend
+ಠಿ_ಠ	angry verärgert wütend
+ಠ﹏ಠ	angry verärgert wütend
+ಠ╭╮ಠ	angry verärgert wütend
+ಠ_ರೃ	angry verärgert wütend
+ಠ▃ಠ	angry verärgert wütend
+(>ლ)	angry verärgert wütend
+눈_눈	angry verärgert wütend
+(¬_¬ )	angry verärgert wütend
+(¬_¬\")	angry verärgert wütend
 ";
 
 pub struct Catalog {
@@ -366,7 +718,7 @@ fn build() -> Catalog {
         }
         entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords, group, emoji: Some(e) });
     }
-    parse_blocks(KAOMOJI, '|', Kind::Kaomoji, &mut entries);
+    parse_blocks(KAOMOJI, '\t', Kind::Kaomoji, &mut entries);
     parse_blocks(SYMBOLS, ' ', Kind::Symbol, &mut entries);
     Catalog { entries, emoji_font }
 }
