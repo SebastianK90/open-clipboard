@@ -6,7 +6,7 @@ use clipboard_master::{CallbackResult, ClipboardHandler, Master};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
 
-static SETTER: OnceLock<Sender<Content>> = OnceLock::new();
+static SETTER: OnceLock<Sender<Put>> = OnceLock::new();
 
 struct Handler(Clipboard);
 
@@ -134,14 +134,23 @@ pub fn start() {
         })
         .ok();
 
-    let (tx, rx) = channel::<Content>();
+    let (tx, rx) = channel::<Put>();
     let _ = SETTER.set(tx);
     std::thread::Builder::new()
         .name("clip-set".into())
         .spawn(move || {
             // Kept alive: on X11 the owning Clipboard serves our data to other apps.
             let Ok(mut cb) = Clipboard::new() else { return };
-            for c in rx {
+            for put in rx {
+                let c = match put {
+                    Put::Content(c) => c,
+                    Put::Files(f) => {
+                        if let Err(e) = cb.set().file_list(&f) {
+                            eprintln!("open-clipboard: could not set clipboard: {e}");
+                        }
+                        continue;
+                    }
+                };
                 let r = match c {
                     Content::Text { text, html: Some(html) } => cb.set_html(html, Some(text)),
                     Content::Text { text, html: None } => cb.set_text(text),
@@ -165,9 +174,18 @@ pub fn start() {
         .ok();
 }
 
+pub enum Put {
+    Content(Content),
+    Files(Vec<std::path::PathBuf>),
+}
+
 pub fn set(c: Content) {
+    put(Put::Content(c));
+}
+
+pub fn put(p: Put) {
     if let Some(tx) = SETTER.get() {
-        let _ = tx.send(c);
+        let _ = tx.send(p);
     }
 }
 
