@@ -64,7 +64,7 @@ impl History {
             return false;
         }
         let hash = content.hash64();
-        if let Some(pos) = self.items.iter().position(|i| i.hash == hash) {
+        if let Some(pos) = self.items.iter().position(|i| i.hash == hash && i.content == content) {
             if pos == 0 {
                 return false;
             }
@@ -122,6 +122,10 @@ impl History {
         if !keep_unpinned {
             h.clear_unpinned();
         }
+        // Recompute hashes on load so Rust DefaultHasher changes never cause duplicate entries.
+        for item in &mut h.items {
+            item.hash = item.content.hash64();
+        }
         h
     }
 
@@ -132,6 +136,45 @@ impl History {
             next_id: self.next_id,
         };
         postcard::to_allocvec(&view).unwrap_or_default()
+    }
+}
+
+enum WriteCmd {
+    Write(Vec<u8>),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+fn writer() -> &'static std::sync::mpsc::Sender<WriteCmd> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<WriteCmd>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<WriteCmd>();
+        std::thread::Builder::new()
+            .name("history-writer".into())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        WriteCmd::Write(bytes) => write_atomic(bytes),
+                        WriteCmd::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        tx
+    })
+}
+
+/// Queues a history snapshot for ordered atomic writing on the dedicated writer thread.
+pub fn save_async(bytes: Vec<u8>) {
+    let _ = writer().send(WriteCmd::Write(bytes));
+}
+
+/// Waits until all queued history writes have completed (used before process exit).
+pub fn flush() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if writer().send(WriteCmd::Flush(tx)).is_ok() {
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
     }
 }
 

@@ -32,6 +32,9 @@ impl Combo {
                 "" => return None,
                 _ if !c.key.is_empty() => return None,
                 k => {
+                    if !k.is_ascii() {
+                        return None;
+                    }
                     let mut k = k.to_string();
                     k[..1].make_ascii_uppercase();
                     c.key = k;
@@ -252,5 +255,6 @@ mod tests {
         assert_eq!(Combo::parse("Ctrl+Shift+v").unwrap().to_string(), "Ctrl+Shift+V");
         assert!(Combo::parse("Ctrl+").is_none());
         assert!(Combo::parse("V+B").is_none());
+        assert!(Combo::parse("Ctrl+ä").is_none());
     }
 }

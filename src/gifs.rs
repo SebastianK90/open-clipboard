@@ -37,11 +37,18 @@ impl Anim {
     }
 }
 
-/// API host per provider ("giphy" / "klipy"); tests point it at a local mock server.
+/// API host per provider ("giphy" / "klipy"); tests may point it at a local mock server.
 fn base(provider: &str) -> String {
+    #[cfg(test)]
+    {
+        let env = if provider == "klipy" { "OC_KLIPY_BASE" } else { "OC_GIPHY_BASE" };
+        if let Ok(v) = std::env::var(env) {
+            return v;
+        }
+    }
     match provider {
-        "klipy" => std::env::var("OC_KLIPY_BASE").unwrap_or_else(|_| "https://api.klipy.com".into()),
-        _ => std::env::var("OC_GIPHY_BASE").unwrap_or_else(|_| "https://api.giphy.com".into()),
+        "klipy" => "https://api.klipy.com".into(),
+        _ => "https://api.giphy.com".into(),
     }
 }
 
@@ -299,8 +306,12 @@ fn routed<T>(keys: &Keys, mut call: impl FnMut(&'static str, &str) -> Result<T, 
     }
 }
 
+fn is_safe_url(u: &str) -> bool {
+    u.starts_with("https://")
+}
+
 fn http_url(x: &serde_json::Value) -> Option<String> {
-    x["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(str::to_owned)
+    x["url"].as_str().filter(|u| is_safe_url(u)).map(str::to_owned)
 }
 
 /// KLIPY: data.data[] with file.{hd,md,sm,xs}.gif; ads (type "ad") have no file and are skipped.
@@ -351,12 +362,20 @@ fn parse_gifs(body: &[u8]) -> Result<Vec<Gif>, String> {
 
 /// Downloads and decodes a preview.
 pub async fn anim(url: String) -> Result<Anim, String> {
+    if !is_safe_url(&url) {
+        return Err("invalid GIF URL".into());
+    }
     blocking(move || decode(&fetch(agent().get(&url))?)).await
 }
 
 fn decode(bytes: &[u8]) -> Result<Anim, String> {
-    use image::AnimationDecoder;
-    let dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    use image::{AnimationDecoder, ImageDecoder, Limits};
+    let mut dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(64 << 20);
+    dec.set_limits(limits).map_err(|e| e.to_string())?;
     let mut frames = Vec::new();
     // shortcut: caps long previews at 80 frames to bound memory; previews are short anyway.
     for f in dec.into_frames().take(80) {
@@ -377,16 +396,43 @@ fn decode(bytes: &[u8]) -> Result<Anim, String> {
 
 /// Downloads the GIF to paste into the cache folder.
 pub async fn download(gif: Gif) -> Result<(PathBuf, Arc<[u8]>), String> {
+    if !is_safe_url(&gif.full) {
+        return Err("invalid GIF URL".into());
+    }
+    // Re-validate id (may come from recent_gifs.json on disk) so it can never escape the cache dir.
+    let safe_id: String = gif.id.chars().filter(char::is_ascii_alphanumeric).take(64).collect();
+    if safe_id.is_empty() {
+        return Err("invalid GIF id".into());
+    }
     blocking(move || {
         let bytes: Arc<[u8]> = fetch(agent().get(&gif.full))?.into();
         let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("open-clipboard").join("gifs");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        // The id is sanitised to [A-Za-z0-9] in parse_gifs, so it can't leave the folder.
-        let path = dir.join(format!("{}.gif", gif.id));
+        let path = dir.join(format!("{safe_id}.gif"));
         std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        prune_cache(&dir, 40);
         Ok((path, bytes))
     })
     .await
+}
+
+/// Keeps only the `max` newest cached GIFs so the cache directory cannot grow unboundedly.
+fn prune_cache(dir: &std::path::Path, max: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().ok(), e.path()))
+        })
+        .collect();
+    if files.len() <= max {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in files.into_iter().skip(max) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 #[cfg(test)]
@@ -397,7 +443,8 @@ mod tests {
             {"id":"abc12","images":{"fixed_width_small":{"url":"https://media.giphy.com/a/100.gif","width":"100","height":"56"},
              "downsized":{"url":"https://media.giphy.com/a/giphy-downsized.gif"},"original":{"url":"https://media.giphy.com/a/giphy.gif"}}},
             {"id":"../evil","images":{"fixed_width":{"url":"https://x/y.gif","width":"200","height":"100"},"original":{"url":"https://x/o.gif"}}},
-            {"id":"bad","images":{"fixed_width_small":{"url":"file:///etc/passwd","width":"1","height":"1"}}}
+            {"id":"bad","images":{"fixed_width_small":{"url":"file:///etc/passwd","width":"1","height":"1"}}},
+            {"id":"plainhttp","images":{"fixed_width_small":{"url":"http://example.com/a.gif","width":"1","height":"1"},"original":{"url":"http://example.com/b.gif"}}}
         ],"meta":{"status":200}}"#;
         let g = super::parse_gifs(body).unwrap();
         assert_eq!(g.len(), 2);
