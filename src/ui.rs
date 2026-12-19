@@ -26,6 +26,8 @@ const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
 const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en", "English")];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
+/// Rate-limit window choices in minutes (GIPHY and KLIPY allow 100 requests per hour).
+const RATE_WINDOWS: [u64; 6] = [15, 30, 60, 120, 240, 1440];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -46,6 +48,7 @@ pub enum Setting {
     Persist(bool),
     PasteKeys(&'static str),
     MaxItems(usize),
+    RateWindow(u64),
     Language(&'static str),
 }
 
@@ -666,6 +669,10 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
+                    Setting::RateWindow(v) => {
+                        self.cfg.gif_rate_window_min = v;
+                        gifs::set_window_minutes(v);
+                    }
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
                         crate::i18n::set(&self.cfg.language);
@@ -1337,6 +1344,23 @@ impl App {
             })
             .size(11),
         );
+        col = col
+            .push(
+                row![
+                    text(t("Zeitfenster", "Time window")).width(Length::Fixed(130.0)),
+                    pick_list(&RATE_WINDOWS[..], RATE_WINDOWS.iter().find(|m| **m == c.gif_rate_window_min), |m| Message::Set(Setting::RateWindow(m))),
+                    text(t("Min.", "min")).size(12),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                text(t(
+                    "Höchstens 100 Anfragen je Anbieter in diesem Zeitfenster, danach wird zum anderen Anbieter gewechselt. GIPHY und KLIPY erlauben 100 pro Stunde.",
+                    "At most 100 requests per provider in this window, then the other provider is used. GIPHY and KLIPY allow 100 per hour.",
+                ))
+                .size(11),
+            );
         if let Some(s) = &self.status {
             col = col.push(text(s.clone()).size(12));
         }

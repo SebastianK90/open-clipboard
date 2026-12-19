@@ -142,7 +142,16 @@ fn terms_from(provider: &str, key: &str, lang: &str) -> Result<Vec<String>, (u16
 
 /// Requests allowed per provider and rolling window (both providers: 100 per hour).
 pub const MAX_PER_WINDOW: usize = 100;
-pub const WINDOW_SECS: u64 = 3600;
+/// Length of the rolling window in seconds (Settings → GIFs, default 60 minutes).
+static WINDOW_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3600);
+
+pub fn set_window_minutes(m: u64) {
+    WINDOW_SECS.store(m.max(1) * 60, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn window() -> u64 {
+    WINDOW_SECS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn name(provider: &str) -> &'static str {
     crate::secrets::GIF_PROVIDERS.iter().find(|p| p.0 == provider).map_or("?", |p| p.1)
@@ -164,7 +173,7 @@ impl Limiter {
     /// Requests in the window ending at `now` (MAX_PER_WINDOW while blocked by a 429).
     fn used(&mut self, p: &str, now: u64) -> usize {
         let v = self.calls.entry(p.to_string()).or_default();
-        v.retain(|t| now < t + WINDOW_SECS);
+        v.retain(|t| now < t + window());
         if self.blocked.get(p).is_some_and(|until| now < *until) { MAX_PER_WINDOW } else { v.len() }
     }
 
@@ -172,7 +181,7 @@ impl Limiter {
     fn free_in(&self, p: &str, now: u64) -> u64 {
         let blocked = self.blocked.get(p).map_or(0, |u| u.saturating_sub(now));
         let v = self.calls.get(p).map_or(&[][..], |v| v.as_slice());
-        let full = if v.len() >= MAX_PER_WINDOW { v.iter().min().map_or(0, |t| (t + WINDOW_SECS).saturating_sub(now)) } else { 0 };
+        let full = if v.len() >= MAX_PER_WINDOW { v.iter().min().map_or(0, |t| (t + window()).saturating_sub(now)) } else { 0 };
         blocked.max(full)
     }
 
@@ -200,8 +209,8 @@ impl Limiter {
 
     /// The provider answered 429: treat it as exhausted for a full window.
     pub fn too_many(&mut self, p: &str, now: u64) {
-        eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {WINDOW_SECS}s", name(p));
-        self.blocked.insert(p.to_string(), now + WINDOW_SECS);
+        eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {}s", name(p), window());
+        self.blocked.insert(p.to_string(), now + window());
     }
 }
 
@@ -350,7 +359,8 @@ mod tests {
         assert!(g[1].full.ends_with("o.gif"));
     }
 
-    use super::{Limiter, MAX_PER_WINDOW, WINDOW_SECS};
+    use super::{Limiter, MAX_PER_WINDOW};
+    const WINDOW_SECS: u64 = 3600;
     const BOTH: [&str; 2] = ["giphy", "klipy"];
 
     #[test]
