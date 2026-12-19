@@ -146,6 +146,8 @@ pub struct App {
     /// Bumped on every request, so late answers to old searches are dropped.
     gif_gen: u64,
     gif_start: std::time::Instant,
+    /// When the "…" actions of `menu` were opened (they slide in).
+    menu_at: std::time::Instant,
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -180,6 +182,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         gif_recent: std::fs::read(recent_gifs_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
         gif_gen: 0,
         gif_start: std::time::Instant::now(),
+        menu_at: std::time::Instant::now(),
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -849,6 +852,7 @@ impl App {
             Message::CloseIfUnfocused => Task::none(),
             Message::Menu(id) => {
                 self.menu = if self.menu == Some(id) { None } else { Some(id) };
+                self.menu_at = std::time::Instant::now();
                 Task::none()
             }
             Message::Close => self.close(),
@@ -927,8 +931,10 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         // Redraws for the GIF animations, only while they are on screen.
         let animate = self.window.is_some() && self.tab == Tab::Gif && !self.gif_anims.is_empty();
+        let sliding = self.window.is_some() && self.menu.is_some() && self.menu_progress() < 1.0;
         Subscription::batch([
             if animate { iced::time::every(std::time::Duration::from_millis(50)).map(|_| Message::Tick) } else { Subscription::none() },
+            if sliding { iced::time::every(std::time::Duration::from_millis(16)).map(|_| Message::Tick) } else { Subscription::none() },
             events::subscription().map(Message::App),
             window::events().map(|(id, e)| Message::Window(id, e)),
             iced::event::listen_with(|ev, status, _| match ev {
@@ -1120,25 +1126,13 @@ impl App {
             .width(Length::Fill)
             .style(|t: &Theme, _| button::Style { text_color: t.palette().text, ..button::Style::default() })
             .on_press(Message::Pick(item.id, false));
-        let side: Element<_> = if self.menu == Some(item.id) {
-            let plain = matches!(&item.content, Content::Text { .. });
-            row![
-                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügen", "Paste as text"), Message::Pick(item.id, true))),
-                icon_button(ICON_TRASH, 18.0, t("Löschen", "Delete"), Message::Delete(item.id)),
-                icon_button(ICON_MORE, 16.0, t("Schließen", "Close"), Message::Menu(item.id)),
-            ]
-            .spacing(2)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            column![
-                icon_button(ICON_MORE, 16.0, t("Weitere Optionen", "More options"), Message::Menu(item.id)),
-                iced::widget::space::vertical(),
-                icon_button(if item.pinned { ICON_PIN_FILLED } else { ICON_PIN }, 16.0, if item.pinned { t("Lösen", "Unpin") } else { t("Anheften", "Pin") }, Message::Pin(item.id)),
-            ]
-            .into()
-        };
-        container(row![body, container(side).padding(6).height(Length::Fill)].height(Length::Fixed(78.0)))
+        let pin = if item.pinned { (ICON_PIN_FILLED, '\u{F676}') } else { (ICON_PIN, '\u{E840}') };
+        let side = column![
+            icon_button_sip(ICON_MORE, '\u{E712}', 16.0, t("Weitere Optionen", "More options"), Message::Menu(item.id)),
+            iced::widget::space::vertical(),
+            icon_button_sip(pin.0, pin.1, 16.0, if item.pinned { t("Lösen", "Unpin") } else { t("Element anheften", "Pin item") }, Message::Pin(item.id)),
+        ];
+        let card = container(row![body, container(side).padding(6).height(Length::Fill)].height(Length::Fixed(78.0)))
             .style(move |t: &Theme| {
                 let text_color = t.palette().text;
                 container::Style {
@@ -1151,7 +1145,34 @@ impl App {
                     ..Default::default()
                 }
             })
-            .into()
+            .width(Length::Fill);
+        if self.menu != Some(item.id) {
+            return card.into();
+        }
+        // Like Win+V: "…" slides the card left and shows square action buttons beside it.
+        let plain = matches!(&item.content, Content::Text { .. });
+        let action = |icon: Element<'a, Message>, tip: &'a str, msg: Message| -> Element<'a, Message> {
+            let b = button(container(icon).center(Length::Fill))
+                .width(Length::Fixed(72.0))
+                .height(Length::Fixed(78.0))
+                .padding(0)
+                .style(move |t, st| card_button(t, st, dark, false))
+                .on_press(msg);
+            with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
+        };
+        let actions = row![
+            plain.then(|| action(svg_icon(ICON_PASTE_TEXT, 18.0), t("Als Text einfügen", "Paste as text"), Message::Pick(item.id, true))),
+            action(sip_icon(ICON_TRASH, '\u{E74D}', 18.0), t("Löschen", "Delete"), Message::Delete(item.id)),
+        ]
+        .spacing(6);
+        let width = (if plain { 150.0 } else { 72.0 } + 6.0) * self.menu_progress();
+        row![card, container(actions).width(Length::Fixed(width)).align_right(Length::Fixed(width)).clip(true)].into()
+    }
+
+    /// 0..1 while the "…" actions slide in (about 0.2 s, eased).
+    fn menu_progress(&self) -> f32 {
+        let p = (self.menu_at.elapsed().as_secs_f32() / 0.2).min(1.0);
+        1.0 - (1.0 - p) * (1.0 - p)
     }
 
     fn picker_view(&self) -> Element<'_, Message> {
@@ -1632,6 +1653,19 @@ fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, acce
         .padding([6, 10])
         .style(button::text)
         .on_press(msg);
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
+}
+
+/// An icon from the Win+V panel's own font (see sip_font) where Windows has it, else the usual icon.
+fn sip_icon(icon: Ico, glyph: char, size: f32) -> Element<'static, Message> {
+    match sip_font() {
+        Some(f) => text(glyph).font(f).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into(),
+        None => svg_icon(icon, size),
+    }
+}
+
+fn icon_button_sip(icon: Ico, glyph: char, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
+    let b = button(sip_icon(icon, glyph, size)).padding(6).style(button::text).on_press(msg);
     with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 

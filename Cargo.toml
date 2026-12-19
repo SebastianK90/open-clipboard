@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.27"
+version = "0.1.28"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
