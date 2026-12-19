@@ -38,6 +38,7 @@ pub enum Tab {
     Kaomoji,
     Symbols,
     Settings,
+    Welcome,
 }
 
 #[derive(Clone, Debug)]
@@ -163,11 +164,11 @@ fn recent_gifs_path() -> std::path::PathBuf {
     crate::config::data_dir().join("recent_gifs.json")
 }
 
-pub fn boot(cfg: Config) -> (App, Task<Message>) {
+pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
     let history = History::load(cfg.persist_history);
     let recent = std::fs::read(recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let thumbs: Vec<_> = history.items.iter().filter_map(|i| thumb_task(i.id, &i.content)).collect();
-    let app = App {
+    let mut app = App {
         cfg,
         history,
         thumbs: HashMap::new(),
@@ -204,7 +205,8 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         cat_restore: None,
         look: crate::system::look(),
     };
-    (app, Task::batch(thumbs))
+    let welcome = if first_run { app.open_welcome() } else { Task::none() };
+    (app, Task::batch(thumbs).chain(welcome))
 }
 
 fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
@@ -413,6 +415,28 @@ impl App {
         open.discard().chain(font).chain(window::gain_focus(id)).chain(operation::focus(SEARCH)).chain(restore)
     }
 
+    /// Compact centered notice shown once on the very first start.
+    fn open_welcome(&mut self) -> Task<Message> {
+        self.tab = Tab::Welcome;
+        self.look = crate::system::look();
+        self.focused_once = false;
+        let (id, open) = window::open(window::Settings {
+            size: Size::new(360.0, 175.0),
+            position: window::Position::Centered,
+            decorations: false,
+            resizable: false,
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific { application_id: crate::portal::APP_ID.into(), ..Default::default() },
+            #[cfg(windows)]
+            platform_specific: window::settings::PlatformSpecific { skip_taskbar: true, corner_preference: window::settings::platform::CornerPreference::Round, ..Default::default() },
+            ..Default::default()
+        });
+        self.window = Some(id);
+        open.discard().chain(window::gain_focus(id))
+    }
+
     /// A new window starts scrolled to the top: scroll the picker back to where it was left.
     fn restore_scroll(&mut self) -> Task<Message> {
         let pos = &self.cfg.picker_pos;
@@ -564,7 +588,7 @@ impl App {
     fn move_selection(&mut self, delta: isize) -> Task<Message> {
         let len = match self.tab {
             Tab::Clipboard => history_view_items(self).len(),
-            Tab::Settings => return Task::none(),
+            Tab::Settings | Tab::Welcome => return Task::none(),
             Tab::Gif => self.gif_list.len(),
             _ => entries(self).len(),
         };
@@ -587,7 +611,7 @@ impl App {
                 let id = history_view_items(self).get(self.selected).map(|i| i.id);
                 id.map_or(Task::none(), |id| self.pick(id, shift))
             }
-            Tab::Settings => Task::none(),
+            Tab::Settings | Tab::Welcome => Task::none(),
             Tab::Gif => self.update(Message::GifPick(self.selected)),
             _ => {
                 let tone = self.cfg.skin_tone;
@@ -610,13 +634,23 @@ impl App {
                     Panel::Emoji => self.cfg.emoji_enabled,
                 };
                 if self.window.is_some() {
+                    if self.tab == Tab::Welcome {
+                        let close = self.close();
+                        return if enabled { close.chain(self.open(panel)) } else { close };
+                    }
                     return self.close();
                 }
                 if enabled { self.open(panel) } else { Task::none() }
             }
             Message::App(AppEvent::Settings) => {
                 self.reset_rate_inputs();
-                let task = if self.window.is_some() { Task::none() } else { self.open(Panel::Clipboard) };
+                let task = if self.window.is_some() && self.tab == Tab::Welcome {
+                    self.close().chain(self.open(Panel::Clipboard))
+                } else if self.window.is_some() {
+                    Task::none()
+                } else {
+                    self.open(Panel::Clipboard)
+                };
                 self.tab = Tab::Settings;
                 let load = (0..GIF_PROVIDERS.len()).map(|i| Task::perform(secrets::has_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r)));
                 task.chain(Task::batch(load))
@@ -665,11 +699,11 @@ impl App {
                     // hide if focus stays away.
                     window::Event::Unfocused => {
                         self.focused = false;
-                        if self.focused_once && self.recording.is_none() {
+                        if self.focused_once && self.recording.is_none() && self.tab != Tab::Welcome {
                             return Task::future(tokio::time::sleep(std::time::Duration::from_millis(150))).map(|_| Message::CloseIfUnfocused);
                         }
                     }
-                    window::Event::Resized(s) => {
+                    window::Event::Resized(s) if self.tab != Tab::Welcome => {
                         self.cfg.width = s.width;
                         self.cfg.height = s.height;
                     }
@@ -973,6 +1007,12 @@ impl App {
             }
             return Task::none();
         }
+        if self.tab == Tab::Welcome {
+            return match key {
+                Key::Named(Named::Escape | Named::Enter) => self.close(),
+                _ => Task::none(),
+            };
+        }
         match key {
             // shortcut: pastes at the end of the field (iced can't tell us the cursor), fine for keys and searches.
             Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("v") && clip::own_paste() => Task::perform(clip::get_text(), Message::Pasted),
@@ -1045,6 +1085,9 @@ impl App {
     }
 
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
+        if self.tab == Tab::Welcome {
+            return self.welcome_view();
+        }
         let title = row![
             text(t("Emojis und mehr", "Emoji and more")).size(12),
             container(keycaps(&clipboard_shortcut(&self.cfg), self.look.dark)).padding([0, 8]),
@@ -1091,6 +1134,41 @@ impl App {
             .into()
     }
 
+    /// First-run notice informing the user that open-clipboard runs in the background in the system tray.
+    fn welcome_view(&self) -> Element<'_, Message> {
+        let dark = self.look.dark;
+        let title = row![
+            text("open-clipboard").size(13),
+            iced::widget::space::horizontal(),
+            icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
+        ]
+        .align_y(Alignment::Center)
+        .padding(iced::Padding { top: 8.0, right: 8.0, bottom: 4.0, left: 16.0 });
+        let body = column![
+            text(t("open-clipboard läuft im Hintergrund und ist im Systemtray zu finden.", "open-clipboard is running in the background and can be found in the system tray.")).size(13),
+            text(t("Du kannst das Panel jederzeit per Tastenkürzel oder über das Tray-Symbol öffnen.", "You can open the panel anytime via shortcut or the tray icon."))
+                .size(12)
+                .style(|t: &Theme| text::Style { color: Some(Color { a: 0.7, ..t.palette().text }) }),
+            iced::widget::space::vertical(),
+            row![
+                iced::widget::space::horizontal(),
+                button(text("OK").size(13)).padding([5, 18]).on_press(Message::Close),
+            ],
+        ]
+        .spacing(8)
+        .padding(iced::Padding { top: 6.0, right: 16.0, bottom: 14.0, left: 16.0 });
+        container(column![mouse_area(title).on_press(Message::Drag), body])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_: &Theme| {
+                let bg = panel_bg(dark);
+                let border = if dark { Color::from_rgb8(0x3A, 0x3A, 0x3A) } else { Color::from_rgb8(0xD8, 0xD8, 0xD8) };
+                let border = if cfg!(windows) { Border::default() } else { Border { color: border, width: 1.0, radius: 0.0.into() } };
+                container::Style { background: Some(Background::Color(bg)), border, ..Default::default() }
+            })
+            .into()
+    }
+
     /// Windows-style tab bar: icons with an accent underline; inside a picker the bar
     /// becomes "← 🕒 categories" like Win+.
     fn tab_row(&self) -> Element<'_, Message> {
@@ -1110,7 +1188,11 @@ impl App {
                     r = r.push(tab_button(icon, tip, Message::Tab(tab), self.tab == tab, accent));
                 }
             }
-            return container(r).padding([0, 17]).into();
+            if !picker {
+                r = r.push(iced::widget::space::horizontal());
+                r = r.push(tab_button(Icon::Svg(ICON_SETTINGS), t("Einstellungen", "Settings"), Message::App(AppEvent::Settings), self.tab == Tab::Settings, accent));
+            }
+            return container(r).width(Length::Fill).padding([0, 17]).into();
         }
         let kind = kind_of(self.tab);
         let mut r = row![tab_button(Icon::Cat(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
@@ -1644,6 +1726,7 @@ const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{ED5A}');
 const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
 const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
 const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
+const ICON_SETTINGS: Ico = Ico(include_bytes!("icons/settings.svg"), '\u{E713}');
 const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
 /// Glyphs of the Win+. panel's own icon font (see sip_font), in EMOJI_GROUPS order; flags have no Windows tab.
 const EMOJI_ICONS: [Ico; 7] = [
