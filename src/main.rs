@@ -4,7 +4,7 @@ mod catalog;
 mod clip;
 mod config;
 mod events;
-mod giphy;
+mod gifs;
 mod history;
 mod hotkey;
 mod i18n;
