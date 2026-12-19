@@ -75,6 +75,6 @@ Settings: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipb
 ```sh
 cargo build --release                 # Linux or Windows natively
 ./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (needs appimagetool)
-./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64), packed with UPX if installed
+./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64)
 cargo test
 ```
