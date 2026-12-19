@@ -428,13 +428,17 @@ impl App {
             level: window::Level::AlwaysOnTop,
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
-            platform_specific: window::settings::PlatformSpecific { application_id: crate::portal::APP_ID.into(), ..Default::default() },
+            platform_specific: window::settings::PlatformSpecific { application_id: format!("{}.welcome", crate::portal::APP_ID), ..Default::default() },
             #[cfg(windows)]
             platform_specific: window::settings::PlatformSpecific { skip_taskbar: true, corner_preference: window::settings::platform::CornerPreference::Round, ..Default::default() },
             ..Default::default()
         });
         self.window = Some(id);
-        open.discard().chain(window::gain_focus(id))
+        let center = window::monitor_size(id).then(move |mon| match mon {
+            Some(s) => window::move_to(id, iced::Point::new(((s.width - 360.0) / 2.0).max(0.0), ((s.height - 175.0) / 2.0).max(0.0))),
+            None => Task::none(),
+        });
+        open.discard().chain(center).chain(window::gain_focus(id))
     }
 
     /// A new window starts scrolled to the top: scroll the picker back to where it was left.
