@@ -5,7 +5,7 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 ## Features
 
 - **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts; unpinned entries are kept across restarts only if you enable it in the settings); delete; "Paste as text" via the `…` menu on each entry.
-- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji (the six Win+. categories with their emoji in the order of the Windows panel), GIF, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
+- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji (the six Win+. categories with their emoji in the order of the Windows panel, the emoji name as tooltip), GIF, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
 - **Type to search**: one search finds emoji, kaomoji and symbols at once (`heart`, `cat`, `party`, `euro`, `arrow` …).
 - **Recently used** first, **skin tones** (six).
 - Picks are **typed straight into the app you were using**; when inserting emoji **your clipboard is left as it was** (it is restored afterwards).
@@ -89,3 +89,7 @@ cargo build --release                 # Linux or Windows natively
 ./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64), packed with UPX if installed
 cargo test
 ```
+
+## Credits
+
+Emoji names: [Unicode CLDR](https://cldr.unicode.org/) annotations, © Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt). On Windows the emoji category icons come from the emoji panel's own icon font that ships with Windows (not bundled).

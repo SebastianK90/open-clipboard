@@ -54,6 +54,8 @@ pub const EMOJI_GROUPS: [(&str, &str); 7] = [
     ("Flaggen", "Flags"),
 ];
 const FLAGS: usize = 6;
+/// Group of emoji that only show up in search results.
+pub const SEARCH_ONLY: usize = usize::MAX - 1;
 
 /// Emoji per category in the order of the Windows 11 panel (read from it tile by tile),
 /// blocks separated by blank lines, matching EMOJI_GROUPS.
@@ -706,6 +708,26 @@ fn parse_blocks(src: &'static str, sep: char, kind: Kind, out: &mut Vec<Entry>) 
     }
 }
 
+/// Emoji names from Unicode CLDR: "emoji<TAB>de<TAB>en<TAB>cs<TAB>fr<TAB>it<TAB>ja", keys without U+FE0F.
+const EMOJI_NAMES: &str = include_str!("emoji_names.tsv");
+
+/// The emoji's name in the UI language (shown as tooltip, like Win+.).
+pub fn name(text: &str) -> Option<&'static str> {
+    static NAMES: OnceLock<std::collections::HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        EMOJI_NAMES
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                Some((f.next()?, f.collect()))
+            })
+            .collect()
+    });
+    let lang = crate::i18n::CODES.iter().position(|c| *c == crate::i18n::code()).unwrap_or(1);
+    let key: String = text.chars().filter(|c| *c != '\u{FE0F}').collect();
+    names.get(key.as_str()).and_then(|v| v.get(lang)).copied()
+}
+
 fn keywords(e: Option<&emojis::Emoji>) -> String {
     let Some(e) = e else { return String::new() };
     let mut k = e.name().to_lowercase();
@@ -736,7 +758,7 @@ fn build() -> Catalog {
         if (flag && !cov.flags) || !cov.can_draw(e.as_str(), Some(e)) {
             continue;
         }
-        let group = if flag { FLAGS } else { usize::MAX };
+        let group = if flag { FLAGS } else { SEARCH_ONLY };
         entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords: keywords(Some(e)), group, emoji: Some(e) });
     }
     parse_blocks(KAOMOJI, '\t', Kind::Kaomoji, &mut entries);
@@ -829,5 +851,11 @@ mod order_tests {
         let c = super::build();
         let first = c.entries.iter().find(|e| e.kind == super::Kind::Emoji && e.group == 1).map(|e| e.text);
         assert_eq!(first, Some("👩"));
+        crate::i18n::set("de");
+        assert_eq!(super::name("😀"), Some("grinsendes Gesicht"));
+        assert_eq!(super::name("❤️"), Some("rotes Herz"));
+        crate::i18n::set("en");
+        let order = super::EMOJI_ORDER.lines().filter(|l| !l.is_empty());
+        assert!(order.clone().all(|e| super::name(e).is_some()), "{:?}", order.filter(|e| super::name(e).is_none()).collect::<Vec<_>>());
     }
 }
