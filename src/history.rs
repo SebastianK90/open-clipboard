@@ -139,6 +139,9 @@ pub fn write_atomic(bytes: Vec<u8>) {
     let path = History::path();
     let tmp = path.with_extension("tmp");
     if std::fs::write(&tmp, bytes).is_ok() {
+        // Owner-only: the history can hold anything that was copied (also older files written 0644).
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600));
         let _ = std::fs::rename(&tmp, &path);
     }
 }
