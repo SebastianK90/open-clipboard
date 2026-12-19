@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -19,6 +19,28 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/bmp", "image/x-bmp"];
 const MAX_BYTES: usize = 64 << 20;
+const MAX_IO_THREADS: usize = 8;
+
+static IO_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Spawns a Wayland clipboard pipe reader/writer only if fewer than MAX_IO_THREADS are active.
+fn spawn_bounded(f: impl FnOnce() + Send + 'static) -> bool {
+    if IO_THREADS.fetch_add(1, Ordering::Relaxed) >= MAX_IO_THREADS {
+        IO_THREADS.fetch_sub(1, Ordering::Relaxed);
+        return false;
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            IO_THREADS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    std::thread::spawn(move || {
+        let _g = Guard;
+        f();
+    });
+    true
+}
 
 type Payload = Arc<Vec<(String, Arc<[u8]>)>>;
 
@@ -145,9 +167,11 @@ fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: 
                 Cmd::ReadText(tx) => {
                     let fd = st.current.as_ref().zip(st.text_mime).and_then(|(o, m)| receive(o, m));
                     // Read on another thread: if the selection is our own, this loop serves it.
-                    std::thread::spawn(move || {
+                    if !spawn_bounded(move || {
                         let _ = tx.send(fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok()));
-                    });
+                    }) {
+                        // Drop fd/tx if saturated; caller receives None.
+                    }
                 }
             }
         }
@@ -190,7 +214,7 @@ impl State {
             if let Some(t) = text {
                 let text_fd = receive(&offer, t);
                 let html_fd = if has_html { receive(&offer, "text/html") } else { None };
-                std::thread::spawn(move || {
+                spawn_bounded(move || {
                     let Some(text) = text_fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok()) else { return };
                     let html = html_fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok());
                     deliver(Content::Text { text, html });
@@ -198,7 +222,7 @@ impl State {
             } else if let Some(m) = image {
                 let png = *m == "image/png";
                 if let Some(fd) = receive(&offer, m) {
-                    std::thread::spawn(move || {
+                    spawn_bounded(move || {
                         if let Some(c) = read_all(fd).and_then(|b| encoded_to_content(&b, png)) {
                             deliver(c);
                         }
@@ -291,7 +315,7 @@ impl Dispatch<Source, Payload> for State {
                 if let Some((_, data)) = payload.iter().find(|(m, _)| *m == mime_type) {
                     let data = data.clone();
                     // Large images: write off-thread so the event loop never blocks.
-                    std::thread::spawn(move || {
+                    spawn_bounded(move || {
                         let _ = File::from(fd).write_all(&data);
                     });
                 }
