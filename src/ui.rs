@@ -17,6 +17,8 @@ use std::collections::HashMap;
 
 const SEARCH: Id = Id::new("search");
 const LIST: Id = Id::new("list");
+/// Bumped on every emoji insert or new clipboard copy so stale 400ms restore timers cancel.
+static RESTORE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
 const MAX_RESULTS: usize = 400;
@@ -215,7 +217,7 @@ fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
     let png = png.clone();
     Some(Task::future(async move {
         tokio::task::spawn_blocking(move || {
-            let img = ::image::load_from_memory(&png).ok()?.thumbnail(640, 240).into_rgba8();
+            let img = clip::decode_image_bounded(&png)?.thumbnail(640, 240).into_rgba8();
             Some(Message::Thumb(id, image::Handle::from_rgba(img.width(), img.height(), img.into_raw())))
         })
         .await
@@ -362,7 +364,7 @@ impl App {
 
     fn save_history(&self) {
         let bytes = self.history.snapshot(self.cfg.persist_history);
-        std::thread::spawn(move || history::write_atomic(bytes));
+        history::save_async(bytes);
     }
 
     fn save_recent(&self) {
@@ -524,7 +526,8 @@ impl App {
         if !self.cfg.auto_paste {
             return close;
         }
-        let previous = self.history.items.first().map(|i| i.content.clone());
+        let previous = self.cfg.clipboard_enabled.then(|| self.history.items.first().map(|i| i.content.clone())).flatten();
+        let restore_gen = RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
         // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
         close.chain(Task::future(async move {
@@ -534,7 +537,9 @@ impl App {
                 tokio::spawn(async move {
                     // Give the target app time to read the clipboard before restoring it.
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                    clip::set(&prev, false);
+                    if RESTORE_GEN.load(std::sync::atomic::Ordering::Relaxed) == restore_gen {
+                        clip::set(&prev, false);
+                    }
                 });
             }
             pasted
@@ -586,6 +591,7 @@ impl App {
         self.cfg.save();
         self.status = hotkey::apply(&self.cfg).err();
         self.history.trim(self.cfg.max_items);
+        self.thumbs.retain(|id, _| self.history.get(*id).is_some());
         self.save_history();
     }
 
@@ -628,7 +634,12 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
-        if std::env::var_os("OC_DEBUG").is_some() && !matches!(msg, Message::Thumb(..)) {
+        if std::env::var_os("OC_DEBUG").is_some()
+            && !matches!(
+                msg,
+                Message::Thumb(..) | Message::GifKey(..) | Message::GifKeyInput(..) | Message::App(AppEvent::Clipboard(..)) | Message::Pasted(..)
+            )
+        {
             eprintln!("[ui] {msg:?}");
         }
         match msg {
@@ -660,11 +671,13 @@ impl App {
                 task.chain(Task::batch(load))
             }
             Message::App(AppEvent::Clipboard(c)) => {
+                RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !self.cfg.clipboard_enabled {
                     return Task::none();
                 }
                 let t = thumb_task(0, &c);
                 if self.history.add(c, self.cfg.max_items) {
+                    self.thumbs.retain(|id, _| self.history.get(*id).is_some());
                     self.save_history();
                     let top = &self.history.items[0];
                     if t.is_some() && !self.thumbs.contains_key(&top.id) {
@@ -687,6 +700,7 @@ impl App {
             }
             Message::App(AppEvent::Quit) => {
                 self.cfg.save();
+                history::flush();
                 // iced::exit() left the process running on Windows (hook/tray threads); history writes are atomic.
                 std::process::exit(0)
             }
@@ -1186,7 +1200,7 @@ impl App {
                 (Icon::Svg(ICON_SMILEY), "Emoji", Tab::Emoji, self.cfg.emoji_enabled),
                 (Icon::Boxed("GIF"), "GIF", Tab::Gif, self.cfg.emoji_enabled),
                 (Icon::Text(";-)", '\u{ED59}'), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
-                (Icon::Text("Ω", '\u{F6BA}'), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
+                (Icon::Svg(ICON_SYMBOLS), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_CLIPBOARD), t("Zwischenablage", "Clipboard"), Tab::Clipboard, self.cfg.clipboard_enabled),
             ] {
                 if on {
@@ -1731,6 +1745,7 @@ const ICON_BACK: Ico = Ico(include_bytes!("icons/back.svg"), '\u{E72B}');
 const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{ED5A}');
 const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
 const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
+const ICON_SYMBOLS: Ico = Ico(include_bytes!("icons/symbols.svg"), '\u{F6BA}');
 const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
 const ICON_SETTINGS: Ico = Ico(include_bytes!("icons/settings.svg"), '\u{E713}');
 const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');

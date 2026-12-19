@@ -59,7 +59,13 @@ async fn open_rd() -> Result<(RemoteDesktop, Session<RemoteDesktop>), String> {
     let resp = started.response().map_err(|e| e.to_string())?;
     // Any non-empty token counts: KDE's are not UUIDs.
     if let Some(t) = resp.restore_token().filter(|t| !t.is_empty()) {
-        let _ = std::fs::write(token_path(), t);
+        let path = token_path();
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, t).is_ok() {
+            #[cfg(unix)]
+            let _ = std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600));
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
     if !resp.devices().contains(DeviceType::KEYBOARD) {
         return Err("keyboard access not granted".into());

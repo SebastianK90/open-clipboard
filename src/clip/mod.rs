@@ -109,14 +109,28 @@ pub fn rgba_to_content(width: u32, height: u32, rgba: &[u8]) -> Option<Content> 
     Some(Content::Image { png: Arc::from(png), width, height })
 }
 
+/// Decodes an image with strict dimension and allocation limits to guard against decompression bombs.
+pub fn decode_image_bounded(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 << 20);
+    r.limits(limits);
+    r.decode().ok()
+}
+
 /// Any encoded image -> PNG content.
 #[cfg(target_os = "linux")]
 pub fn encoded_to_content(bytes: &[u8], is_png: bool) -> Option<Content> {
     if is_png {
         let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+        if w > 8192 || h > 8192 {
+            return None;
+        }
         return Some(Content::Image { png: Arc::from(bytes), width: w, height: h });
     }
-    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let img = decode_image_bounded(bytes)?.into_rgba8();
     rgba_to_content(img.width(), img.height(), img.as_raw())
 }
 

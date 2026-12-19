@@ -42,7 +42,7 @@ fn read(cb: &mut Clipboard) -> Option<Content> {
 #[cfg(windows)]
 fn excluded() -> bool {
     use windows_sys::Win32::System::DataExchange::*;
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     let fmt = |n: &str| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
         unsafe { RegisterClipboardFormatW(w.as_ptr()) }
@@ -60,7 +60,7 @@ fn excluded() -> bool {
             return true;
         }
         let h = GetClipboardData(hist);
-        let p = if h.is_null() { std::ptr::null_mut() } else { GlobalLock(h) };
+        let p = if h.is_null() || GlobalSize(h) < std::mem::size_of::<u32>() { std::ptr::null_mut() } else { GlobalLock(h) };
         let allowed = !p.is_null() && *(p as *const u32) != 0;
         if !p.is_null() {
             GlobalUnlock(h);

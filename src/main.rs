@@ -105,10 +105,25 @@ mod integration {
     }
 
     #[cfg(target_os = "linux")]
+    fn desktop_exec_escape(path: &str) -> String {
+        let mut out = String::with_capacity(path.len());
+        for ch in path.chars() {
+            if matches!(ch, '\n' | '\r' | '\0') {
+                continue;
+            }
+            if matches!(ch, '"' | '\\' | '$' | '`') {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    #[cfg(target_os = "linux")]
     fn desktop_entry(autostart: bool) -> String {
         format!(
             "[Desktop Entry]\nType=Application\nName=open-clipboard\nComment=Clipboard history and emoji panel\nExec=\"{}\"\nIcon=edit-paste\nTerminal=false\nCategories=Utility;\n{}",
-            exe(),
+            desktop_exec_escape(&exe()),
             if autostart { "X-GNOME-Autostart-enabled=true\n" } else { "NoDisplay=false\n" }
         )
     }
@@ -136,7 +151,8 @@ mod integration {
         let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else { return };
         let old = std::fs::read_to_string(&path).unwrap_or_default();
         let Some(new) = add_kwin_rule(&old) else { return };
-        if std::fs::write(&path, new).is_ok() {
+        let tmp = path.with_extension("open-clipboard.tmp");
+        if std::fs::write(&tmp, new).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
             let _ = std::process::Command::new("dbus-send")
                 .args(["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
                 .status();
