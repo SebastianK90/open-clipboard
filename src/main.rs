@@ -143,11 +143,27 @@ mod integration {
         }
     }
 
-    /// Adds our "remember position" rule to a kwinrulesrc; None if it is already there.
+    /// Adds our KWin window rules (remember main panel position, center welcome dialog) to a kwinrulesrc;
+    /// None if all rules are already present.
     #[cfg(target_os = "linux")]
     pub(crate) fn add_kwin_rule(old: &str) -> Option<String> {
-        const ID: &str = "open-clipboard-position";
-        if old.contains(&format!("[{ID}]")) {
+        let app_id = crate::portal::APP_ID;
+        let desired = [
+            (
+                "open-clipboard-position",
+                format!(
+                    "[open-clipboard-position]\nDescription=open-clipboard panel position\nwmclass={app_id}\nwmclassmatch=1\nposition=0,0\npositionrule=4\n"
+                ),
+            ),
+            (
+                "open-clipboard-welcome",
+                format!(
+                    "[open-clipboard-welcome]\nDescription=open-clipboard welcome dialog\nwmclass={app_id}.welcome\nwmclassmatch=1\nplacement=5\nplacementrule=2\n"
+                ),
+            ),
+        ];
+        let missing: Vec<_> = desired.iter().filter(|(id, _)| !old.contains(&format!("[{id}]"))).collect();
+        if missing.is_empty() {
             return None;
         }
         let mut rules: Vec<String> = Vec::new();
@@ -168,14 +184,23 @@ mod integration {
             out.push_str(line);
             out.push('\n');
         }
-        rules.push(ID.into());
+        let mut added = String::new();
+        for (id, section) in missing {
+            if !rules.iter().any(|r| r == id) {
+                rules.push((*id).into());
+            }
+            if !added.is_empty() {
+                added.push('\n');
+            }
+            added.push_str(section);
+        }
         Some(format!(
-            "[General]\ncount={}\nrules={}\n\n{}{}[{ID}]\nDescription=open-clipboard panel position\nwmclass={}\nwmclassmatch=1\nposition=0,0\npositionrule=4\n",
+            "[General]\ncount={}\nrules={}\n\n{}{}{}",
             rules.len(),
             rules.join(","),
             out.trim_start(),
             if out.trim().is_empty() { "" } else { "\n" },
-            crate::portal::APP_ID
+            added
         ))
     }
 
@@ -227,9 +252,10 @@ mod tests {
     fn kwin_rule_is_added_once() {
         let old = "[General]\ncount=1\nrules=abc\n\n[abc]\nwmclass=foo\n";
         let new = super::integration::add_kwin_rule(old).unwrap();
-        assert!(new.starts_with("[General]\ncount=2\nrules=abc,open-clipboard-position\n"));
-        assert!(new.contains("[abc]\nwmclass=foo\n") && new.contains("positionrule=4"));
+        assert!(new.starts_with("[General]\ncount=3\nrules=abc,open-clipboard-position,open-clipboard-welcome\n"));
+        assert!(new.contains("[abc]\nwmclass=foo\n") && new.contains("positionrule=4") && new.contains("placement=5\nplacementrule=2"));
         assert!(super::integration::add_kwin_rule(&new).is_none());
-        assert!(super::integration::add_kwin_rule("").unwrap().starts_with("[General]\ncount=1\nrules=open-clipboard-position\n\n[open-clipboard-position]"));
+        let fresh = super::integration::add_kwin_rule("").unwrap();
+        assert!(fresh.starts_with("[General]\ncount=2\nrules=open-clipboard-position,open-clipboard-welcome\n\n[open-clipboard-position]"));
     }
 }
