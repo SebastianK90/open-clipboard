@@ -46,6 +46,7 @@ pub enum Setting {
     ClipboardEnabled(bool),
     EmojiEnabled(bool),
     AutoPaste(bool),
+    ReopenAfterInsert(bool),
     Persist(bool),
     PasteKeys(&'static str),
     MaxItems(usize),
@@ -524,9 +525,8 @@ impl App {
             return close;
         }
         let previous = self.history.items.first().map(|i| i.content.clone());
-        let (keys, delay) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms);
-        // Like Windows, the emoji panel stays open: it hides so the target app gets
-        // focus and the paste, then comes back on the same tab.
+        let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
+        // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
         close.chain(Task::future(async move {
             let pasted = paste::paste(keys, delay).await;
             // If paste failed the text stays on the clipboard for a manual Ctrl+V.
@@ -539,7 +539,7 @@ impl App {
             }
             pasted
         })
-        .then(|pasted| if pasted { Task::done(Message::Reopen) } else { Task::none() }))
+        .then(move |pasted| if pasted && reopen { Task::done(Message::Reopen) } else { Task::none() }))
     }
 
     /// Opening the GIF tab: load the key first, then trending terms and GIFs.
@@ -797,6 +797,7 @@ impl App {
                     Setting::ClipboardEnabled(v) => self.cfg.clipboard_enabled = v,
                     Setting::EmojiEnabled(v) => self.cfg.emoji_enabled = v,
                     Setting::AutoPaste(v) => self.cfg.auto_paste = v,
+                    Setting::ReopenAfterInsert(v) => self.cfg.reopen_after_insert = v,
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
@@ -1565,6 +1566,7 @@ impl App {
         col = col
             .push(text(t("Einfügen", "Paste")).size(15))
             .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügen", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
+            .push(checkbox(c.reopen_after_insert).label(t("Panel nach dem Einfügen wieder öffnen", "Reopen panel after inserting")).on_toggle(|v| Message::Set(Setting::ReopenAfterInsert(v))))
             .push(row![text(t("Einfüge-Tasten", "Paste keys")).width(Length::Fixed(130.0)), pick_list(&PASTE_KEYS[..], PASTE_KEYS.iter().find(|k| **k == c.paste_keys), |k| Message::Set(Setting::PasteKeys(k)))].spacing(8).align_y(Alignment::Center));
         if wayland {
             col = col.push(button(text(t("Einfüge-Berechtigung neu anfragen", "Ask for paste permission again")).size(12)).on_press(Message::RequestPastePermission));

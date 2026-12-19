@@ -20,6 +20,9 @@ pub struct Config {
     pub persist_history: bool,
     /// Type the pick straight into the previously focused app.
     pub auto_paste: bool,
+    /// Reopen the picker panel after inserting an emoji, kaomoji, symbol or GIF.
+    #[serde(default)]
+    pub reopen_after_insert: bool,
     /// Keys sent for auto-paste: "ctrl+v", "ctrl+shift+v" (terminals) or "shift+insert".
     pub paste_keys: String,
     /// Wait for focus to return to the target window before pasting.
@@ -77,6 +80,7 @@ impl Default for Config {
             max_items: 50,
             persist_history: false,
             auto_paste: true,
+            reopen_after_insert: false,
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
             restore_empty_clipboard: true,
