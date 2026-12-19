@@ -19,19 +19,6 @@ const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
 const MAX_RESULTS: usize = 400;
 
-/// Six accent palettes (name, colour).
-pub const PALETTES: [(&str, Color); 6] = [
-    ("Blau", Color::from_rgb(0.23, 0.51, 0.96)),
-    ("Violett", Color::from_rgb(0.55, 0.36, 0.96)),
-    ("Grün", Color::from_rgb(0.06, 0.73, 0.51)),
-    ("Orange", Color::from_rgb(0.96, 0.55, 0.13)),
-    ("Rosa", Color::from_rgb(0.93, 0.28, 0.60)),
-    ("Türkis", Color::from_rgb(0.02, 0.71, 0.83)),
-];
-fn palette_name(i: usize) -> &'static str {
-    const EN: [&str; 6] = ["Blue", "Violet", "Green", "Orange", "Pink", "Teal"];
-    t(PALETTES[i].0, EN[i])
-}
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
@@ -56,9 +43,6 @@ pub enum Setting {
     Persist(bool),
     PasteKeys(&'static str),
     MaxItems(usize),
-    Palette(usize),
-    Dark(bool),
-    Glass(bool),
     Language(&'static str),
 }
 
@@ -113,6 +97,8 @@ pub struct App {
     mods: Modifiers,
     menu: Option<u64>,
     cat_scroll: (f32, f32),
+    /// System light/dark mode and accent colour, read again on every opening.
+    look: crate::system::Look,
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -141,6 +127,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         mods: Modifiers::default(),
         menu: None,
         cat_scroll: (0.0, 0.0),
+        look: crate::system::look(),
     };
     (app, Task::batch(thumbs))
 }
@@ -268,6 +255,7 @@ impl App {
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
+        self.look = crate::system::look();
         paste::remember_target();
         self.tab = match panel {
             Panel::Clipboard => Tab::Clipboard,
@@ -285,8 +273,6 @@ impl App {
             position: position(),
             decorations: false,
             resizable: true,
-            transparent: self.cfg.glass,
-            blur: self.cfg.glass,
             level: window::Level::AlwaysOnTop,
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
@@ -543,9 +529,6 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
-                    Setting::Palette(v) => self.cfg.palette = v,
-                    Setting::Dark(v) => self.cfg.dark = v,
-                    Setting::Glass(v) => self.cfg.glass = v,
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
                         crate::i18n::set(&self.cfg.language);
@@ -659,8 +642,8 @@ impl App {
     }
 
     pub fn theme(&self, _: window::Id) -> Theme {
-        let accent = PALETTES[self.cfg.palette.min(5)].1;
-        let (bg, fg) = if self.cfg.dark { (Color::from_rgb8(0x20, 0x20, 0x24), Color::from_rgb8(0xEE, 0xEE, 0xF0)) } else { (Color::from_rgb8(0xF7, 0xF7, 0xF9), Color::from_rgb8(0x1A, 0x1A, 0x1E)) };
+        let accent = self.look.accent;
+        let (bg, fg) = if self.look.dark { (Color::from_rgb8(0x20, 0x20, 0x24), Color::from_rgb8(0xEE, 0xEE, 0xF0)) } else { (Color::from_rgb8(0xF7, 0xF7, 0xF9), Color::from_rgb8(0x1A, 0x1A, 0x1E)) };
         Theme::custom(
             "open-clipboard",
             iced::theme::Palette { background: bg, text: fg, primary: accent, success: Color::from_rgb(0.2, 0.7, 0.4), warning: Color::from_rgb(0.95, 0.7, 0.2), danger: Color::from_rgb(0.9, 0.3, 0.3) },
@@ -669,13 +652,13 @@ impl App {
 
     pub fn style(&self, theme: &Theme) -> iced::theme::Style {
         let p = theme.palette();
-        iced::theme::Style { background_color: if self.cfg.glass { Color::TRANSPARENT } else { p.background }, text_color: p.text }
+        iced::theme::Style { background_color: p.background, text_color: p.text }
     }
 
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
         let title = row![
             text(t("Emojis und mehr", "Emoji and more")).size(12),
-            container(keycaps(&self.cfg.hotkey_emoji, self.cfg.dark)).padding([0, 8]),
+            container(keycaps(&self.cfg.hotkey_emoji, self.look.dark)).padding([0, 8]),
             iced::widget::space::horizontal(),
             icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
         ]
@@ -699,15 +682,12 @@ impl App {
             .align_right(Length::Fill)
             .align_bottom(Length::Fill)
             .padding(2);
-        let (glass, dark) = (self.cfg.glass, self.cfg.dark);
+        let dark = self.look.dark;
         container(iced::widget::stack![col, grip])
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_: &Theme| {
-                let mut bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
-                if glass {
-                    bg.a = 0.78;
-                }
+                let bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
                 let border = if dark { Color::from_rgb8(0x3A, 0x3A, 0x3A) } else { Color::from_rgb8(0xD8, 0xD8, 0xD8) };
                 container::Style { background: Some(Background::Color(bg)), border: Border { color: border, width: 1.0, radius: 8.0.into() }, ..Default::default() }
             })
@@ -717,7 +697,7 @@ impl App {
     /// Windows-style tab bar: icons with an accent underline; inside a picker the bar
     /// becomes "← 🕒 categories" like Win+.
     fn tab_row(&self) -> Element<'_, Message> {
-        let accent = PALETTES[self.cfg.palette.min(5)].1;
+        let accent = self.look.accent;
         let picker = matches!(self.tab, Tab::Emoji | Tab::Kaomoji | Tab::Symbols);
         if !picker || !self.query.is_empty() {
             let mut r = row![].spacing(1).align_y(Alignment::Center);
@@ -763,7 +743,7 @@ impl App {
         });
         // Arrows only show up once the bar has been scrolled, as in Windows.
         let (off, max) = self.cat_scroll;
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let arrow = |glyph: char, fallback: &'static str, step: f32, show: bool| -> Element<'_, Message> {
             if !show {
                 return iced::widget::space::horizontal().width(Length::Shrink).into();
@@ -794,7 +774,7 @@ impl App {
             return centered(t("Der Zwischenablage-Verlauf ist ausgeschaltet (Tray → Einstellungen).", "Clipboard history is turned off (tray → Settings)."));
         }
         let items = history_view_items(self);
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let head = row![
             text(t("Zwischenablage", "Clipboard")).size(14.5),
             iced::widget::space::horizontal(),
@@ -813,7 +793,7 @@ impl App {
     /// A history entry like Win+V: content left, "…" top right, pin bottom right;
     /// "…" opens "paste as text" and "delete" over the right part of the card.
     fn card<'a>(&'a self, item: &'a history::Item, selected: bool) -> Element<'a, Message> {
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let preview: Element<_> = match &item.content {
             Content::Text { text: t, .. } => text(preview_text(t)).size(13).into(),
             Content::Image { width, height, .. } => match self.thumbs.get(&item.id) {
@@ -926,7 +906,7 @@ impl App {
 
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
         let s = e.with_tone(tone);
-        let dark = self.cfg.dark;
+        let dark = self.look.dark;
         let (label, height, tile) = match e.kind {
             Kind::Emoji => (emoji_text(s).size(28), 52.0, false),
             Kind::Kaomoji => (text(s).size(13), 32.0, true),
@@ -960,17 +940,6 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center)
         };
-        let palettes = row(PALETTES.iter().enumerate().map(|(i, (_, color))| -> Element<'_, Message> {
-            let color = *color;
-            let active = c.palette == i;
-            let b = button(text(if active { "✓" } else { " " }).size(12).center())
-                .width(Length::Fixed(28.0))
-                .height(Length::Fixed(28.0))
-                .style(move |_: &Theme, _| button::Style { background: Some(Background::Color(color)), text_color: Color::WHITE, border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })
-                .on_press(Message::Set(Setting::Palette(i)));
-            with_tip(b, palette_name(i), iced::widget::tooltip::Position::Bottom).into()
-        }))
-        .spacing(6);
         let mut col = column![
             text("Panels").size(15),
             checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
@@ -1011,9 +980,7 @@ impl App {
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
-            .push(palettes)
-            .push(checkbox(c.dark).label(t("Dunkles Design", "Dark mode")).on_toggle(|v| Message::Set(Setting::Dark(v))))
-            .push(checkbox(c.glass).label(t("Glas-Look (durchscheinend, ab nächstem Öffnen)", "Glass look (translucent, from next opening)")).on_toggle(|v| Message::Set(Setting::Glass(v))));
+;
         if let Some(s) = &self.status {
             col = col.push(text(s.clone()).size(12));
         }
@@ -1093,6 +1060,7 @@ const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
 
 /// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
 #[derive(Clone, Copy)]
+#[cfg_attr(windows, allow(dead_code))]
 struct Ico(&'static [u8], char);
 
 enum Icon {
@@ -1128,6 +1096,9 @@ fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
     if let Some(font) = icon_font() {
         return text(icon.1).font(font).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into();
     }
+    #[cfg(windows)]
+    return iced::widget::space::horizontal().width(Length::Fixed(size)).into();
+    #[cfg(not(windows))]
     iced::widget::svg(iced::widget::svg::Handle::from_memory(icon.0))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))

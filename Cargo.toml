@@ -1,14 +1,14 @@
 [package]
 name = "open-clipboard"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
 
 [dependencies]
-iced = { version = "0.14", features = ["tokio", "image", "svg", "advanced"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "tokio", "image-without-codecs", "advanced"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 postcard = { version = "1", features = ["use-std"] }
@@ -23,6 +23,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 version = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Windows draws icons with its system icon font and gets images as bitmaps, so SVG, X11/Wayland and JPEG/BMP are Linux-only.
+iced = { version = "0.14", default-features = false, features = ["svg", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "bmp"] }
 ksni = { version = "0.3", features = ["blocking"] }
 clipboard-master = "4.1"
 enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
@@ -41,6 +44,6 @@ windows-sys = { version = "0.60", features = ["Win32_UI_WindowsAndMessaging", "W
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = 3
+opt-level = "z"
 strip = true
 panic = "abort"

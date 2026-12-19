@@ -26,11 +26,6 @@ pub struct Config {
     pub paste_delay_ms: u64,
     /// Linux: put the newest entry back when the clipboard becomes empty (source app closed).
     pub restore_empty_clipboard: bool,
-    /// Colour palette index 0..6, see ui::PALETTES.
-    pub palette: usize,
-    pub dark: bool,
-    /// Translucent, blurred panel background.
-    pub glass: bool,
     pub width: f32,
     pub height: f32,
     /// Skin tone index 0 (default yellow) ..= 5.
@@ -56,9 +51,6 @@ impl Default for Config {
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
             restore_empty_clipboard: true,
-            palette: 0,
-            dark: true,
-            glass: false,
             width: 360.0,
             height: 400.0,
             skin_tone: 0,

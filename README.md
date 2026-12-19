@@ -12,7 +12,7 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 - Emoji your font can't draw are **hidden** (no empty boxes).
 - **Pick several in a row**: Shift+click, right-click or Shift+Enter collects; click/Enter inserts everything.
 - **Resizable** panel (grip ◢ bottom right, size is remembered), drag it by the title row.
-- **Six colour palettes**, light/dark, optional **glass look**.
+- Follows the system: **light/dark mode and accent colour** from Windows or KDE Plasma (`kdeglobals`).
 - Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (tray icon → Settings → "Change", then press the combination).
 - Password managers are respected (KeePass & co. mark secrets; they never enter the history).
 - **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
@@ -75,6 +75,6 @@ Settings: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipb
 ```sh
 cargo build --release                 # Linux or Windows natively
 ./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (needs appimagetool)
-./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64)
+./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64), packed with UPX if installed
 cargo test
 ```

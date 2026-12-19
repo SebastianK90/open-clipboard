@@ -9,6 +9,7 @@ mod hotkey;
 mod i18n;
 mod ipc;
 mod paste;
+mod system;
 #[cfg(target_os = "linux")]
 mod portal;
 mod tray;
