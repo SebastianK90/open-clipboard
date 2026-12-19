@@ -32,6 +32,8 @@ pub struct Config {
     pub skin_tone: u8,
     /// "auto" (system language), "de" or "en".
     pub language: String,
+    /// GIF search provider: "giphy" or "klipy". Its API key is in the system credential store.
+    pub gif_provider: String,
     /// Bumped when the default panel size changes, so stored sizes from older versions are reset.
     /// Missing in old files, hence 0 there instead of the struct default.
     #[serde(default)]
@@ -55,6 +57,7 @@ impl Default for Config {
             height: 400.0,
             skin_tone: 0,
             language: "auto".into(),
+            gif_provider: "giphy".into(),
             layout: LAYOUT,
         }
     }

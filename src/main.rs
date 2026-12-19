@@ -12,6 +12,7 @@ mod paste;
 mod system;
 #[cfg(target_os = "linux")]
 mod portal;
+mod secrets;
 mod tray;
 mod ui;
 

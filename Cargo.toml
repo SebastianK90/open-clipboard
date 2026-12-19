@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
@@ -36,11 +36,13 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "global_shortcuts"] }
 evdev = "0.13"
 libc = "0.2"
+keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
 # Already pulled in by arboard/enigo; used to spot password-manager clipboard hints on X11.
 x11rb = "0.13"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
 clipboard-master = "4.1"
 windows-sys = { version = "0.101", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_Globalization", "Win32_System_Memory"] }
 
