@@ -55,6 +55,23 @@ pub async fn get_key(name: &'static str) -> Result<Option<String>, String> {
     .await
 }
 
+/// GIF API keys of all providers that have one, `primary` first (for the failover).
+pub async fn gif_keys(primary: &'static str) -> Result<Vec<(&'static str, String)>, String> {
+    let mut order: Vec<&'static str> = GIF_PROVIDERS.iter().map(|p| p.0).collect();
+    order.sort_by_key(|p| *p != primary);
+    let mut keys = Vec::new();
+    for p in order {
+        match get_key(p).await {
+            Ok(Some(k)) => keys.push((p, k)),
+            Ok(None) => {}
+            // Only the chosen provider's store error matters; a failing fallback is just left out.
+            Err(e) if p == primary => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(keys)
+}
+
 #[cfg(test)]
 mod tests {
     /// Needs a running credential store, so it only runs on request: `cargo test -- --ignored`.
