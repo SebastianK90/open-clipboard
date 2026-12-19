@@ -40,6 +40,28 @@ pub struct Config {
     /// Missing in old files, hence 0 there instead of the struct default.
     #[serde(default)]
     pub layout: u32,
+    /// Where the emoji panel was left, so it opens there again.
+    pub picker_pos: PickerPos,
+}
+
+/// Tab, category and scroll position of the emoji panel when it was last shown.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PickerPos {
+    /// "home", "emoji", "kaomoji" or "symbols".
+    pub tab: String,
+    /// Category index; usize::MAX means "recently used".
+    pub group: usize,
+    /// Vertical offset of the list in pixels.
+    pub scroll: f32,
+    /// Horizontal offset of the category bar in pixels.
+    pub cat_scroll: f32,
+}
+
+impl Default for PickerPos {
+    fn default() -> Self {
+        Self { tab: "emoji".into(), group: usize::MAX, scroll: 0.0, cat_scroll: 0.0 }
+    }
 }
 
 impl Default for Config {
@@ -62,6 +84,7 @@ impl Default for Config {
             gif_provider: "giphy".into(),
             gif_rates: Default::default(),
             layout: LAYOUT,
+            picker_pos: PickerPos::default(),
         }
     }
 }
@@ -117,5 +140,12 @@ mod tests {
     fn old_config_has_layout_zero() {
         let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
         assert_eq!(c.layout, 0);
+    }
+
+    #[test]
+    fn old_config_opens_emoji_on_recents() {
+        let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
+        assert_eq!(c.picker_pos, super::PickerPos::default());
+        assert_eq!((c.picker_pos.tab.as_str(), c.picker_pos.group, c.picker_pos.scroll), ("emoji", usize::MAX, 0.0));
     }
 }
