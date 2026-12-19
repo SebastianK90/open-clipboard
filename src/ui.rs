@@ -27,8 +27,6 @@ const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en", "English")];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 /// Rate-limit window choices in minutes (GIPHY and KLIPY allow 100 requests per hour).
-const RATE_WINDOWS: [u64; 6] = [15, 30, 60, 120, 240, 1440];
-const RATE_MAXES: [usize; 7] = [10, 25, 50, 100, 200, 500, 1000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -100,6 +98,8 @@ pub enum Message {
     GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
     Tick,
     Pasted(Option<String>),
+    /// Typed text of the "max. requests" / "time window" fields.
+    RateInput(bool, String),
 }
 
 pub struct App {
@@ -133,6 +133,8 @@ pub struct App {
     gif_source: Option<&'static str>,
     /// Requests used per provider in the rate-limit window, shown in the GIF tab.
     gif_usage: Vec<(&'static str, usize)>,
+    /// Text of the rate-limit fields (max. requests, window minutes) for the selected provider.
+    rate_inputs: (String, String),
     gif_terms: Vec<String>,
     gif_list: Vec<Gif>,
     gif_status: Option<String>,
@@ -167,6 +169,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         gif_key: None,
         gif_source: None,
         gif_usage: Vec::new(),
+        rate_inputs: Default::default(),
         gif_terms: Vec::new(),
         gif_list: Vec::new(),
         gif_status: None,
@@ -304,6 +307,11 @@ fn history_view_items(app: &App) -> Vec<&history::Item> {
 }
 
 impl App {
+    fn reset_rate_inputs(&mut self) {
+        let r = gifs::rate(&self.cfg.gif_rates, GIF_PROVIDERS[self.gif_index()].0);
+        self.rate_inputs = (r.max.to_string(), r.window_min.to_string());
+    }
+
     fn gif_refresh_usage(&mut self) {
         let order: Vec<_> = self.gif_key.as_ref().and_then(|k| k.as_ref().ok()).map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
         self.gif_usage = gifs::usage(&order);
@@ -544,6 +552,7 @@ impl App {
                 if enabled { self.open(panel) } else { Task::none() }
             }
             Message::App(AppEvent::Settings) => {
+                self.reset_rate_inputs();
                 let task = if self.window.is_some() { Task::none() } else { self.open(Panel::Clipboard) };
                 self.tab = Tab::Settings;
                 let load = (0..GIF_PROVIDERS.len()).map(|i| Task::perform(secrets::has_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r)));
@@ -698,6 +707,7 @@ impl App {
             }
             Message::GifProvider(name) => {
                 self.cfg.gif_provider = GIF_PROVIDERS.iter().find(|p| p.1 == name).map_or("giphy", |p| p.0).into();
+                self.reset_rate_inputs();
                 self.cfg.save();
                 self.gif_input.clear();
                 // The GIF tab loads the new provider's key and terms next time.
@@ -791,6 +801,21 @@ impl App {
                 self.update(Message::Query(q)).chain(operation::move_cursor_to_end(SEARCH))
             }
             Message::Pasted(None) => Task::none(),
+            Message::RateInput(max, s) => {
+                let s: String = s.chars().filter(char::is_ascii_digit).take(6).collect();
+                // Only whole numbers above 0 are applied; an empty or 0 field keeps the last value.
+                let n: u64 = s.parse().unwrap_or(0);
+                if max {
+                    self.rate_inputs.0 = s;
+                } else {
+                    self.rate_inputs.1 = s;
+                }
+                match (n, max) {
+                    (0, _) => Task::none(),
+                    (n, true) => self.update(Message::Set(Setting::RateMax(n as usize))),
+                    (n, false) => self.update(Message::Set(Setting::RateWindow(n))),
+                }
+            }
             Message::Record(p) => {
                 self.recording = Some(p);
                 self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
@@ -1374,12 +1399,11 @@ impl App {
             .size(11),
         );
         // Rate limit of the provider picked above.
-        let rate = gifs::rate(&c.gif_rates, GIF_PROVIDERS[self.gif_index()].0);
         col = col
             .push(
                 row![
                     text(t("Max. Anfragen", "Max. requests")).width(Length::Fixed(130.0)),
-                    pick_list(&RATE_MAXES[..], RATE_MAXES.iter().find(|m| **m == rate.max), |m| Message::Set(Setting::RateMax(m))),
+                    text_input("100", &self.rate_inputs.0).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(true, s)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1387,7 +1411,7 @@ impl App {
             .push(
                 row![
                     text(t("Zeitfenster", "Time window")).width(Length::Fixed(130.0)),
-                    pick_list(&RATE_WINDOWS[..], RATE_WINDOWS.iter().find(|m| **m == rate.window_min), |m| Message::Set(Setting::RateWindow(m))),
+                    text_input("60", &self.rate_inputs.1).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(false, s)),
                     text(t("Min.", "min")).size(12),
                 ]
                 .spacing(8)
