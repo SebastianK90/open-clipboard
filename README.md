@@ -1,11 +1,11 @@
 # open-clipboard
 
-Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English and German (follows the system language, switchable in settings).
+Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English, German, Czech, French, Italian and Japanese (follows the system language, switchable in settings).
 
 ## Features
 
 - **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts; unpinned entries are kept across restarts only if you enable it in the settings); delete; "Paste as text" via the `…` menu on each entry.
-- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
+- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji, GIF, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
 - **Type to search**: one search finds emoji, kaomoji and symbols at once (`heart`, `cat`, `party`, `euro`, `arrow` …).
 - **Recently used** first, **skin tones** (six).
 - Picks are **typed straight into the app you were using**; when inserting emoji **your clipboard is left as it was** (it is restored afterwards).
@@ -16,12 +16,19 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 - Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (tray icon → Settings → "Change", then press the combination).
 - Password managers are respected (KeePass & co. mark secrets; they never enter the history).
 - **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
-- **GIFs from GIPHY** (third tab, like Win+.): trending GIFs, the four "trending now" search terms, search, recently used. Needs your own free API key from [developers.giphy.com](https://developers.giphy.com/); without one the tab links to the settings. A picked GIF is downloaded to the cache folder and pasted as a file (Wayland also offers it as `image/gif`). Powered by GIPHY.
-- **GIFs from KLIPY** work the same way when KLIPY is the chosen provider (own key from [partner.klipy.com](https://partner.klipy.com/api-keys); search box reads "Search KLIPY" as KLIPY requires).
-- **GIF provider settings**: choose GIPHY or KLIPY and store an API key for each.
-- **GIF rate limits and failover**: at most 100 API requests per provider in a rolling window (60 minutes by default, adjustable under Settings → GIFs) (kept in `gif_rate_limits.json` across restarts). When the chosen provider is used up or answers HTTP 429, the panel switches to the other one if it has a key and quota left, and back once the window frees up. If both are used up, the panel says when the next request is possible. Switches are logged to stderr. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`.
+- **GIFs** from GIPHY or KLIPY (see below).
+- **Six UI languages**: English, German, Czech, French, Italian and Japanese. "Auto" follows the system language; change it under Settings → Language.
 
 Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
+
+## GIFs (GIPHY and KLIPY)
+
+The third tab of the emoji panel shows GIFs like Win+.: trending GIFs, the four "trending now" search terms, a search box and your recently used GIFs. A picked GIF is downloaded to the cache folder and pasted as a file (Wayland also offers it as `image/gif`). Search results and trending terms follow the UI language.
+
+- **API keys**: both providers need your own free key, from [developers.giphy.com](https://developers.giphy.com/) or [partner.klipy.com](https://partner.klipy.com/api-keys). Under Settings → GIFs pick the provider, paste the key and press "Save"; "Delete" removes it again. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`. Without a key the tab links to the settings.
+- **Provider**: the one picked in the settings is asked first. The tab shows "Powered by GIPHY" or "Powered by KLIPY" for whichever answered; with KLIPY the search box reads "Search KLIPY", as KLIPY requires.
+- **Rate limits per provider**: "Max. requests" and "Time window" (minutes) are free number fields under Settings → GIFs and apply to the provider picked above them (default 100 requests per 60 minutes, stored as `gif_rates` in `config.json`). The window is rolling and survives restarts (`gif_rate_limits.json`). The GIF tab shows the current use, e.g. `GIPHY 5/100 (60 min) · KLIPY 0/50 (30 min)`.
+- **Failover**: when the chosen provider is used up or answers HTTP 429, the panel switches to the other one if it has a key and quota left, and goes back once the window frees up. If both are used up, it says when the next request is possible. Switches are logged to stderr.
 
 ## Windows
 

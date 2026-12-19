@@ -93,7 +93,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 pub type Keys = Vec<(&'static str, String)>;
 
 /// Trending GIFs, or search results for `query`, from the first provider with quota left.
-/// Returns the provider that answered (its attribution must be shown). `lang` is "de" or "en".
+/// Returns the provider that answered (its attribution must be shown). `lang` is a code from i18n::CODES.
 pub async fn gifs(keys: Keys, query: Option<String>, lang: &'static str) -> Result<(&'static str, Vec<Gif>), String> {
     blocking(move || routed(&keys, |provider, key| gifs_from(provider, key, query.as_deref(), lang))).await
 }
@@ -111,7 +111,7 @@ fn gifs_from(provider: &str, key: &str, query: Option<&str>, lang: &str) -> Resu
         let mut req = agent()
             .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
             .query("per_page", "36")
-            .query("locale", if lang == "de" { "de" } else { "us" })
+            .query("locale", klipy_locale(lang).1)
             .query("content_filter", "medium")
             .query("format_filter", "gif");
         if let Some(q) = query {
@@ -129,9 +129,21 @@ fn gifs_from(provider: &str, key: &str, query: Option<&str>, lang: &str) -> Resu
 
 const GIPHY_LIMIT: &str = "20";
 
+/// KLIPY locales: (language_COUNTRY for trending terms, country code for GIF lists).
+fn klipy_locale(lang: &str) -> (&'static str, &'static str) {
+    match lang {
+        "de" => ("de_DE", "de"),
+        "cs" => ("cs_CZ", "cz"),
+        "fr" => ("fr_FR", "fr"),
+        "it" => ("it_IT", "it"),
+        "ja" => ("ja_JP", "jp"),
+        _ => ("en_US", "us"),
+    }
+}
+
 fn terms_from(provider: &str, key: &str, lang: &str) -> Result<Vec<String>, (u16, String)> {
     let (req, field) = if provider == "klipy" {
-        let locale = if lang == "de" { "de_DE" } else { "en_US" };
+        let locale = klipy_locale(lang).0;
         (agent().get(format!("{}/v2/trending_terms", base(provider))).query("key", key).query("locale", locale).query("limit", "4"), "results")
     } else {
         (agent().get(format!("{}/v1/trending/searches", base(provider))).query("api_key", key), "data")
@@ -140,17 +152,33 @@ fn terms_from(provider: &str, key: &str, lang: &str) -> Result<Vec<String>, (u16
     Ok(v[field].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).take(4).collect())
 }
 
-/// Requests allowed per provider and rolling window (both providers: 100 per hour).
-pub const MAX_PER_WINDOW: usize = 100;
-/// Length of the rolling window in seconds (Settings → GIFs, default 60 minutes).
-static WINDOW_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3600);
-
-pub fn set_window_minutes(m: u64) {
-    WINDOW_SECS.store(m.max(1) * 60, std::sync::atomic::Ordering::Relaxed);
+/// Rate limit of one provider: at most `max` requests per rolling `window_min` minutes
+/// (Settings → GIFs; default 100 per 60 minutes, the GIPHY and KLIPY limits).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rate {
+    pub max: usize,
+    pub window_min: u64,
 }
 
-fn window() -> u64 {
-    WINDOW_SECS.load(std::sync::atomic::Ordering::Relaxed)
+impl Default for Rate {
+    fn default() -> Self {
+        Rate { max: 100, window_min: 60 }
+    }
+}
+
+pub type Rates = std::collections::BTreeMap<String, Rate>;
+
+static RATES: std::sync::Mutex<Rates> = std::sync::Mutex::new(Rates::new());
+
+/// Applies the rate limits from the settings.
+pub fn set_rates(r: &Rates) {
+    *RATES.lock().unwrap_or_else(|e| e.into_inner()) = r.clone();
+}
+
+/// A provider's rate limit from `rates`, or the default.
+pub fn rate(rates: &Rates, p: &str) -> Rate {
+    rates.get(p).copied().unwrap_or_default()
 }
 
 fn name(provider: &str) -> &'static str {
@@ -167,30 +195,43 @@ pub struct Limiter {
     /// Provider of the last request, to log switches.
     #[serde(skip)]
     last: Option<String>,
+    /// Limits per provider (from the settings, not saved here).
+    #[serde(skip)]
+    pub rates: Rates,
 }
 
 impl Limiter {
-    /// Requests in the window ending at `now` (MAX_PER_WINDOW while blocked by a 429).
+    /// (max requests, window in seconds) of `p`.
+    fn limit(&self, p: &str) -> (usize, u64) {
+        let r = rate(&self.rates, p);
+        (r.max.max(1), r.window_min.max(1) * 60)
+    }
+
+    /// Requests in the window ending at `now` (the maximum while blocked by a 429).
     fn used(&mut self, p: &str, now: u64) -> usize {
+        let (max, window) = self.limit(p);
         let v = self.calls.entry(p.to_string()).or_default();
-        v.retain(|t| now < t + window());
-        if self.blocked.get(p).is_some_and(|until| now < *until) { MAX_PER_WINDOW } else { v.len() }
+        v.retain(|t| now < t + window);
+        if self.blocked.get(p).is_some_and(|until| now < *until) { max } else { v.len() }
     }
 
     /// Seconds until `p` may be asked again.
     fn free_in(&self, p: &str, now: u64) -> u64 {
         let blocked = self.blocked.get(p).map_or(0, |u| u.saturating_sub(now));
-        let v = self.calls.get(p).map_or(&[][..], |v| v.as_slice());
-        let full = if v.len() >= MAX_PER_WINDOW { v.iter().min().map_or(0, |t| (t + window()).saturating_sub(now)) } else { 0 };
+        let (max, window) = self.limit(p);
+        let mut v: Vec<u64> = self.calls.get(p).cloned().unwrap_or_default();
+        v.sort_unstable();
+        // Free once all but max-1 of the requests have left the window.
+        let full = if v.len() >= max { (v[v.len() - max] + window).saturating_sub(now) } else { 0 };
         blocked.max(full)
     }
 
     /// The first provider in `order` with quota left, or the seconds until one is free.
     /// Records the request for the chosen provider.
     pub fn take(&mut self, order: &[&'static str], now: u64) -> Result<&'static str, u64> {
-        let Some(&p) = order.iter().find(|p| self.used(p, now) < MAX_PER_WINDOW) else {
+        let Some(&p) = order.iter().find(|p| self.used(p, now) < self.limit(p).0) else {
             let wait = order.iter().map(|p| self.free_in(p, now)).min().unwrap_or(0);
-            let state: Vec<_> = order.iter().map(|p| format!("{}: {}/{MAX_PER_WINDOW}", name(p), self.used(p, now))).collect();
+            let state: Vec<_> = order.iter().map(|p| format!("{}: {}/{}", name(p), self.used(p, now), self.limit(p).0)).collect();
             eprintln!("open-clipboard: GIF rate limit reached ({}), next request possible in {wait}s", state.join(", "));
             return Err(wait);
         };
@@ -200,7 +241,7 @@ impl Limiter {
             Some(prev) if prev != p => {
                 let prev_used = self.used(&prev, now);
                 let what = if Some(&p) == order.first() { "back to" } else { "failover to" };
-                eprintln!("open-clipboard: {}: {prev_used}/{MAX_PER_WINDOW} -> {what} {} ({n}/{MAX_PER_WINDOW})", name(&prev), name(p));
+                eprintln!("open-clipboard: {}: {prev_used}/{} -> {what} {} ({n}/{})", name(&prev), self.limit(&prev).0, name(p), self.limit(p).0);
             }
             _ => {}
         }
@@ -209,8 +250,9 @@ impl Limiter {
 
     /// The provider answered 429: treat it as exhausted for a full window.
     pub fn too_many(&mut self, p: &str, now: u64) {
-        eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {}s", name(p), window());
-        self.blocked.insert(p.to_string(), now + window());
+        let window = self.limit(p).1;
+        eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {window}s", name(p));
+        self.blocked.insert(p.to_string(), now + window);
     }
 }
 
@@ -222,6 +264,7 @@ fn with_limiter<T>(f: impl FnOnce(&mut Limiter) -> T) -> T {
     static L: std::sync::Mutex<Option<Limiter>> = std::sync::Mutex::new(None);
     let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
     let l = g.get_or_insert_with(|| std::fs::read(limiter_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    l.rates = RATES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let out = f(l);
     let _ = std::fs::write(limiter_path(), serde_json::to_vec(&*l).unwrap_or_default());
     out
@@ -364,7 +407,8 @@ mod tests {
         assert!(g[1].full.ends_with("o.gif"));
     }
 
-    use super::{Limiter, MAX_PER_WINDOW};
+    use super::{Limiter, Rate};
+    const MAX_PER_WINDOW: usize = 100;
     const WINDOW_SECS: u64 = 3600;
     const BOTH: [&str; 2] = ["giphy", "klipy"];
 
@@ -419,6 +463,23 @@ mod tests {
         assert_eq!(l.take(&BOTH, 2000), Err(2600));
         // Only one provider configured: no failover target.
         assert_eq!(Limiter::default().take(&["klipy"], 0).map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn rate_limit_per_provider_settings() {
+        let mut l = Limiter::default();
+        l.rates.insert("giphy".into(), Rate { max: 2, window_min: 10 });
+        l.rates.insert("klipy".into(), Rate { max: 1, window_min: 1 });
+        assert_eq!(l.take(&BOTH, 0), Ok("giphy"));
+        assert_eq!(l.take(&BOTH, 0), Ok("giphy"));
+        assert_eq!(l.take(&BOTH, 1), Ok("klipy"));
+        // Both full: KLIPY frees up first, after its 1-minute window.
+        assert_eq!(l.take(&BOTH, 2), Err(59));
+        assert_eq!(l.take(&BOTH, 61), Ok("klipy"));
+        assert_eq!(l.take(&BOTH, 600), Ok("giphy"));
+        // 429 blocks for the provider's own window.
+        l.too_many("klipy", 1000);
+        assert_eq!(l.free_in("klipy", 1000), 60);
     }
 
     #[test]

@@ -30,12 +30,12 @@ pub struct Config {
     pub height: f32,
     /// Skin tone index 0 (default yellow) ..= 5.
     pub skin_tone: u8,
-    /// "auto" (system language), "de" or "en".
+    /// "auto" (system language) or a code from i18n::CODES.
     pub language: String,
     /// GIF search provider: "giphy" or "klipy". Its API key is in the system credential store.
     pub gif_provider: String,
-    /// Rolling window of the GIF rate limit (100 requests per provider), in minutes.
-    pub gif_rate_window_min: u64,
+    /// GIF rate limit per provider (max requests per rolling window); missing = 100 per 60 min.
+    pub gif_rates: crate::gifs::Rates,
     /// Bumped when the default panel size changes, so stored sizes from older versions are reset.
     /// Missing in old files, hence 0 there instead of the struct default.
     #[serde(default)]
@@ -60,7 +60,7 @@ impl Default for Config {
             skin_tone: 0,
             language: "auto".into(),
             gif_provider: "giphy".into(),
-            gif_rate_window_min: 60,
+            gif_rates: Default::default(),
             layout: LAYOUT,
         }
     }

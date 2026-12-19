@@ -24,10 +24,10 @@ const MAX_RESULTS: usize = 400;
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
-const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en", "English")];
+const LANGUAGES: [(&str, &str); 7] =
+    [("auto", "Auto"), ("de", "Deutsch"), ("en", "English"), ("cs", "Čeština"), ("fr", "Français"), ("it", "Italiano"), ("ja", "日本語")];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 /// Rate-limit window choices in minutes (GIPHY and KLIPY allow 100 requests per hour).
-const RATE_WINDOWS: [u64; 6] = [15, 30, 60, 120, 240, 1440];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -49,6 +49,7 @@ pub enum Setting {
     PasteKeys(&'static str),
     MaxItems(usize),
     RateWindow(u64),
+    RateMax(usize),
     Language(&'static str),
 }
 
@@ -98,6 +99,8 @@ pub enum Message {
     GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
     Tick,
     Pasted(Option<String>),
+    /// Typed text of the "max. requests" / "time window" fields.
+    RateInput(bool, String),
 }
 
 pub struct App {
@@ -131,6 +134,8 @@ pub struct App {
     gif_source: Option<&'static str>,
     /// Requests used per provider in the rate-limit window, shown in the GIF tab.
     gif_usage: Vec<(&'static str, usize)>,
+    /// Text of the rate-limit fields (max. requests, window minutes) for the selected provider.
+    rate_inputs: (String, String),
     gif_terms: Vec<String>,
     gif_list: Vec<Gif>,
     gif_status: Option<String>,
@@ -165,6 +170,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         gif_key: None,
         gif_source: None,
         gif_usage: Vec::new(),
+        rate_inputs: Default::default(),
         gif_terms: Vec::new(),
         gif_list: Vec::new(),
         gif_status: None,
@@ -302,6 +308,11 @@ fn history_view_items(app: &App) -> Vec<&history::Item> {
 }
 
 impl App {
+    fn reset_rate_inputs(&mut self) {
+        let r = gifs::rate(&self.cfg.gif_rates, GIF_PROVIDERS[self.gif_index()].0);
+        self.rate_inputs = (r.max.to_string(), r.window_min.to_string());
+    }
+
     fn gif_refresh_usage(&mut self) {
         let order: Vec<_> = self.gif_key.as_ref().and_then(|k| k.as_ref().ok()).map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
         self.gif_usage = gifs::usage(&order);
@@ -465,7 +476,7 @@ impl App {
         let query = if !q.is_empty() { Some(q.to_string()) } else { self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i).cloned()) };
         self.gif_list.clear();
         self.gif_status = Some(t("Wird geladen …", "Loading …").into());
-        Task::perform(gifs::gifs(keys, query, t("de", "en")), move |r| Message::GifList(generation, r))
+        Task::perform(gifs::gifs(keys, query, crate::i18n::code()), move |r| Message::GifList(generation, r))
     }
 
     /// Fetches the previews not in memory yet and forgets those no longer shown.
@@ -542,6 +553,7 @@ impl App {
                 if enabled { self.open(panel) } else { Task::none() }
             }
             Message::App(AppEvent::Settings) => {
+                self.reset_rate_inputs();
                 let task = if self.window.is_some() { Task::none() } else { self.open(Panel::Clipboard) };
                 self.tab = Tab::Settings;
                 let load = (0..GIF_PROVIDERS.len()).map(|i| Task::perform(secrets::has_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r)));
@@ -677,9 +689,14 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
+                    // Both apply to the provider picked in the GIF settings.
                     Setting::RateWindow(v) => {
-                        self.cfg.gif_rate_window_min = v;
-                        gifs::set_window_minutes(v);
+                        self.cfg.gif_rates.entry(GIF_PROVIDERS[self.gif_index()].0.into()).or_default().window_min = v;
+                        gifs::set_rates(&self.cfg.gif_rates);
+                    }
+                    Setting::RateMax(v) => {
+                        self.cfg.gif_rates.entry(GIF_PROVIDERS[self.gif_index()].0.into()).or_default().max = v;
+                        gifs::set_rates(&self.cfg.gif_rates);
                     }
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
@@ -691,6 +708,7 @@ impl App {
             }
             Message::GifProvider(name) => {
                 self.cfg.gif_provider = GIF_PROVIDERS.iter().find(|p| p.1 == name).map_or("giphy", |p| p.0).into();
+                self.reset_rate_inputs();
                 self.cfg.save();
                 self.gif_input.clear();
                 // The GIF tab loads the new provider's key and terms next time.
@@ -726,7 +744,7 @@ impl App {
                 if keys.is_empty() {
                     return Task::none();
                 }
-                let terms = Task::perform(gifs::trending_terms(keys, t("de", "en")), |r| Message::GifTerms(r.unwrap_or_default()));
+                let terms = Task::perform(gifs::trending_terms(keys, crate::i18n::code()), |r| Message::GifTerms(r.unwrap_or_default()));
                 terms.chain(self.gif_fetch())
             }
             Message::GifTerms(v) => {
@@ -784,6 +802,21 @@ impl App {
                 self.update(Message::Query(q)).chain(operation::move_cursor_to_end(SEARCH))
             }
             Message::Pasted(None) => Task::none(),
+            Message::RateInput(max, s) => {
+                let s: String = s.chars().filter(char::is_ascii_digit).take(6).collect();
+                // Only whole numbers above 0 are applied; an empty or 0 field keeps the last value.
+                let n: u64 = s.parse().unwrap_or(0);
+                if max {
+                    self.rate_inputs.0 = s;
+                } else {
+                    self.rate_inputs.1 = s;
+                }
+                match (n, max) {
+                    (0, _) => Task::none(),
+                    (n, true) => self.update(Message::Set(Setting::RateMax(n as usize))),
+                    (n, false) => self.update(Message::Set(Setting::RateWindow(n))),
+                }
+            }
             Message::Record(p) => {
                 self.recording = Some(p);
                 self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
@@ -1200,9 +1233,17 @@ impl App {
             .align_y(Alignment::Center)
             .padding(iced::Padding { top: 6.0, right: 18.0, bottom: 6.0, left: 16.0 });
         // Requests used in the rate-limit window, e.g. "GIPHY 3/100 · KLIPY 0/100 (60 min)".
-        let usage = self.gif_usage.iter().map(|(p, n)| format!("{} {n}/{}", GIF_PROVIDERS.iter().find(|g| g.0 == *p).map_or(*p, |g| g.1), gifs::MAX_PER_WINDOW)).collect::<Vec<_>>().join(" · ");
+        let usage = self
+            .gif_usage
+            .iter()
+            .map(|(p, n)| {
+                let r = gifs::rate(&self.cfg.gif_rates, p);
+                format!("{} {n}/{} ({} {})", GIF_PROVIDERS.iter().find(|g| g.0 == *p).map_or(*p, |g| g.1), r.max, r.window_min, t("Min.", "min"))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
         let head = column![head]
-            .push((!usage.is_empty()).then(|| container(text(format!("{usage} ({} {})", self.cfg.gif_rate_window_min, t("Min.", "min"))).size(10).style(faint)).padding(iced::Padding { top: -4.0, right: 18.0, bottom: 4.0, left: 16.0 })));
+            .push((!usage.is_empty()).then(|| container(text(usage).size(10).style(faint)).padding(iced::Padding { top: -4.0, right: 18.0, bottom: 4.0, left: 16.0 })));
         if let Some(s) = &self.gif_status {
             return column![head, centered(s)].into();
         }
@@ -1272,7 +1313,7 @@ impl App {
             .align_y(Alignment::Center)
         };
         let mut col = column![
-            text("Panels").size(15),
+            text(t("Panels", "Panels")).size(15),
             checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
             checkbox(c.emoji_enabled).label(t("Emoji-, Kaomoji- und Symbol-Panel", "Emoji, kaomoji and symbol panel")).on_toggle(|v| Message::Set(Setting::EmojiEnabled(v))),
             text(t("Tastenkürzel", "Shortcuts")).size(15),
@@ -1331,7 +1372,7 @@ impl App {
         col = col
             .push(
                 row![
-                    text("API-Key").width(Length::Fixed(130.0)),
+                    text(t("API-Key", "API key")).width(Length::Fixed(130.0)),
                     text_input(if stored { t("Neuer Key ersetzt den alten", "A new key replaces the old one") } else { t("API-Key eingeben", "Enter API key") }, &self.gif_input)
                         .secure(true)
                         .size(12)
@@ -1358,20 +1399,30 @@ impl App {
             })
             .size(11),
         );
+        // Rate limit of the provider picked above.
         col = col
             .push(
                 row![
+                    text(t("Max. Anfragen", "Max. requests")).width(Length::Fixed(130.0)),
+                    text_input("100", &self.rate_inputs.0).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(true, s)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
                     text(t("Zeitfenster", "Time window")).width(Length::Fixed(130.0)),
-                    pick_list(&RATE_WINDOWS[..], RATE_WINDOWS.iter().find(|m| **m == c.gif_rate_window_min), |m| Message::Set(Setting::RateWindow(m))),
+                    text_input("60", &self.rate_inputs.1).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(false, s)),
                     text(t("Min.", "min")).size(12),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
             .push(
-                text(t(
-                    "Höchstens 100 Anfragen je Anbieter in diesem Zeitfenster, danach wird zum anderen Anbieter gewechselt. GIPHY und KLIPY erlauben 100 pro Stunde.",
-                    "At most 100 requests per provider in this window, then the other provider is used. GIPHY and KLIPY allow 100 per hour.",
+                text(format!(
+                    "{} {}",
+                    t("Gilt für den gewählten Anbieter. Ist sein Limit erreicht, wird zum anderen gewechselt.", "Applies to the selected provider. Once its limit is reached, the other one is used."),
+                    t("GIPHY und KLIPY erlauben je 100 Anfragen pro Stunde.", "GIPHY and KLIPY each allow 100 requests per hour."),
                 ))
                 .size(11),
             );
