@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=open-clipboard
+Comment=Zwischenablage-Verlauf und Emoji-Panel
+Exec=open-clipboard
+Icon=io.github.open_clipboard
+Terminal=false
+Categories=Utility;

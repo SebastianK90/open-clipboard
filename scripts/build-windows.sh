@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Cross-builds dist/open-clipboard.exe from Linux (needs mingw-w64 and the rust target).
+# On Windows itself simply run: cargo build --release
+set -euo pipefail
+cd "$(dirname "$0")/.."
+rustup target add x86_64-pc-windows-gnu
+cargo build --release --target x86_64-pc-windows-gnu
+mkdir -p dist && cp target/x86_64-pc-windows-gnu/release/open-clipboard.exe dist/
