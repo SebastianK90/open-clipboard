@@ -755,7 +755,7 @@ fn build() -> Catalog {
     // Emoji the Windows panel doesn't list: country flags get their own tab, the rest is found by search only.
     for e in emojis::iter().filter(|e| !seen.contains(e.as_str())) {
         let flag = e.group() == emojis::Group::Flags;
-        if (flag && !cov.flags) || !cov.can_draw(e.as_str(), Some(e)) {
+        if !cov.can_draw(e.as_str(), Some(e)) {
             continue;
         }
         let group = if flag { FLAGS } else { SEARCH_ONLY };
@@ -770,7 +770,6 @@ fn build() -> Catalog {
 struct Coverage {
     codepoints: HashSet<u32>,
     max_version: (u32, u32),
-    flags: bool,
     family: Option<String>,
 }
 
@@ -805,9 +804,7 @@ impl Coverage {
         } else {
             PROBES.iter().find(|(_, cp)| codepoints.contains(cp)).map(|(v, _)| *v).unwrap_or((12, 1))
         };
-        // Windows' Segoe UI Emoji draws flags as two letters; Windows hides them too.
-        let flags = family.as_deref() != Some("Segoe UI Emoji");
-        Coverage { codepoints, max_version, flags, family }
+        Coverage { codepoints, max_version, family }
     }
 
     fn can_draw(&self, text: &str, e: Option<&emojis::Emoji>) -> bool {
