@@ -172,7 +172,7 @@ mod imp {
     pub fn apply(b: Vec<(Combo, Panel)>) -> Result<(), String> {
         let mut out = Vec::new();
         for (c, panel) in b {
-            let vk = vk(&c.key).ok_or_else(|| format!("Unbekannte Taste: {}", c.key))?;
+            let vk = vk(&c.key).ok_or_else(|| format!("unknown key: {}", c.key))?;
             out.push(Vk { vk, ctrl: c.ctrl, alt: c.alt, shift: c.shift, win: c.sup, panel });
         }
         *BINDINGS.write().unwrap() = out;
@@ -180,7 +180,7 @@ mod imp {
         // The hook lives on this (main/UI) thread, whose message loop winit pumps.
         INSTALL.call_once(|| unsafe {
             if SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
-                err = Some("Tastatur-Hook konnte nicht installiert werden".to_string());
+                err = Some("could not install keyboard hook".to_string());
             }
         });
         err.map_or(Ok(()), Err)

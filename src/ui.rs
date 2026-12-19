@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::events::{self, AppEvent, Panel};
 use crate::history::{self, Content, History};
 use crate::hotkey::{self, Combo};
+use crate::i18n::t;
 use crate::paste;
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::{Id, button, checkbox, column, container, image, mouse_area, operation, pick_list, row, scrollable, text, text_input};
@@ -26,12 +27,19 @@ pub const PALETTES: [(&str, Color); 6] = [
     ("Rosa", Color::from_rgb(0.93, 0.28, 0.60)),
     ("Türkis", Color::from_rgb(0.02, 0.71, 0.83)),
 ];
+fn palette_name(i: usize) -> &'static str {
+    const EN: [&str; 6] = ["Blue", "Violet", "Green", "Orange", "Pink", "Teal"];
+    t(PALETTES[i].0, EN[i])
+}
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
+/// (config value, label)
+const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en", "English")];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
+    Home,
     Clipboard,
     Emoji,
     Kaomoji,
@@ -50,6 +58,7 @@ pub enum Setting {
     Palette(usize),
     Dark(bool),
     Glass(bool),
+    Language(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +86,8 @@ pub enum Message {
     Drag,
     Resize,
     CloseIfUnfocused,
+    Menu(u64),
+    Close,
 }
 
 pub struct App {
@@ -95,6 +106,7 @@ pub struct App {
     recording: Option<Panel>,
     status: Option<String>,
     mods: Modifiers,
+    menu: Option<u64>,
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -121,6 +133,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         recording: None,
         status: None,
         mods: Modifiers::default(),
+        menu: None,
     };
     (app, Task::batch(thumbs))
 }
@@ -140,24 +153,92 @@ fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
     .and_then(Task::done))
 }
 
-/// Results for the emoji/kaomoji/symbol tabs. A search covers all three kinds at once.
-fn entries(app: &App) -> Vec<&'static Entry> {
-    let cat = catalog::get();
-    let words: Vec<String> = app.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-    if !words.is_empty() {
-        return cat.entries.iter().filter(|e| e.matches(&words)).take(MAX_RESULTS).collect();
-    }
-    let kind = match app.tab {
-        Tab::Kaomoji => Kind::Kaomoji,
-        Tab::Symbols => Kind::Symbol,
-        _ => Kind::Emoji,
-    };
-    cat.entries.iter().filter(|e| e.kind == kind && e.group == app.group).collect()
-}
+/// "Recently used" pseudo-group.
+const RECENT: usize = usize::MAX;
 
 fn recent_entries(app: &App) -> Vec<&'static Entry> {
     let cat = catalog::get();
-    app.recent.iter().filter_map(|r| cat.entries.iter().find(|e| e.text == r || e.emoji.and_then(|em| em.skin_tones()).is_some_and(|mut t| t.any(|x| x.as_str() == r)))).collect()
+    app.recent
+        .iter()
+        .filter_map(|r| cat.entries.iter().find(|e| e.text == r || e.emoji.and_then(|em| em.skin_tones()).is_some_and(|mut t| t.any(|x| x.as_str() == r))))
+        .collect()
+}
+
+fn kind_of(tab: Tab) -> Kind {
+    match tab {
+        Tab::Kaomoji => Kind::Kaomoji,
+        Tab::Symbols => Kind::Symbol,
+        _ => Kind::Emoji,
+    }
+}
+
+fn group_name(kind: Kind, g: usize) -> &'static str {
+    match kind {
+        Kind::Emoji => t(EMOJI_GROUPS[g].1, EMOJI_GROUPS[g].2),
+        Kind::Kaomoji => t(KAOMOJI_GROUPS[g].0, KAOMOJI_GROUPS[g].1),
+        Kind::Symbol => t(SYMBOL_GROUPS[g].0, SYMBOL_GROUPS[g].1),
+    }
+}
+
+/// What the picker tabs show, as titled sections, in display order (also the keyboard order).
+fn sections(app: &App) -> Vec<(&'static str, Kind, Vec<&'static Entry>)> {
+    let cat = catalog::get();
+    let words: Vec<String> = app.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let all = |k: Kind| cat.entries.iter().filter(move |e| e.kind == k);
+    let recent = |k: Kind| recent_entries(app).into_iter().filter(|e| e.kind == k).collect::<Vec<_>>();
+    if !words.is_empty() {
+        let hits = |k: Kind| all(k).filter(|e| e.matches(&words)).take(MAX_RESULTS).collect::<Vec<_>>();
+        return match app.tab {
+            Tab::Emoji => vec![(t("Suchergebnisse", "Search results"), Kind::Emoji, hits(Kind::Emoji))],
+            _ => [("Emoji", Kind::Emoji), ("Kaomoji", Kind::Kaomoji), (t("Symbole", "Symbols"), Kind::Symbol)]
+                .into_iter()
+                .map(|(t, k)| (t, k, hits(k)))
+                .filter(|s| !s.2.is_empty())
+                .collect(),
+        };
+    }
+    if app.tab == Tab::Home {
+        let mut out = Vec::new();
+        for (title, k, n) in [("Emoji", Kind::Emoji, 12), ("Kaomoji", Kind::Kaomoji, 6), (t("Symbole", "Symbols"), Kind::Symbol, 12)] {
+            let mut v = recent(k);
+            let rest: Vec<_> = all(k).filter(|e| !v.iter().any(|r| r.text == e.text)).take(n).collect();
+            v.extend(rest);
+            v.truncate(n);
+            out.push((title, k, v));
+        }
+        return out;
+    }
+    let kind = kind_of(app.tab);
+    if app.group != RECENT {
+        return vec![(group_name(kind, app.group), kind, all(kind).filter(|e| e.group == app.group).collect())];
+    }
+    let mut out = Vec::new();
+    let r = recent(kind);
+    if !r.is_empty() {
+        out.push((t("Zuletzt verwendet", "Recently used"), kind, r));
+    }
+    let groups = match kind {
+        Kind::Emoji => 1, // like Windows: recents, then smileys; the category bar reaches the rest
+        Kind::Kaomoji => KAOMOJI_GROUPS.len(),
+        Kind::Symbol => SYMBOL_GROUPS.len(),
+    };
+    for g in 0..groups {
+        out.push((group_name(kind, g), kind, all(kind).filter(|e| e.group == g).collect()));
+    }
+    out
+}
+
+fn entries(app: &App) -> Vec<&'static Entry> {
+    sections(app).into_iter().flat_map(|s| s.2).collect()
+}
+
+fn cols(kind: Kind, width: f32) -> usize {
+    let tile = match kind {
+        Kind::Emoji => 56.0,
+        Kind::Kaomoji => 116.0,
+        Kind::Symbol => 56.0,
+    };
+    (((width - 36.0) / tile) as usize).max(3)
 }
 
 fn history_view_items(app: &App) -> Vec<&history::Item> {
@@ -187,7 +268,8 @@ impl App {
         };
         self.query.clear();
         self.selected = 0;
-        self.group = 0;
+        self.group = RECENT;
+        self.menu = None;
         self.pending.clear();
         self.focused_once = false;
         let (id, open) = window::open(window::Settings {
@@ -295,14 +377,9 @@ impl App {
         if len == 0 {
             return Task::none();
         }
-        let step = if self.tab == Tab::Clipboard { delta } else { delta * self.grid_cols(delta) };
+        let step = if self.tab == Tab::Clipboard || delta.abs() == 1 { delta.signum() } else { delta.signum() * cols(kind_of(self.tab), self.cfg.width) as isize };
         self.selected = (self.selected as isize + step).clamp(0, len as isize - 1) as usize;
         operation::snap_to(LIST, scrollable::RelativeOffset { x: 0.0, y: self.selected as f32 / (len.max(2) - 1) as f32 })
-    }
-
-    fn grid_cols(&self, delta: isize) -> isize {
-        // Up/Down move by a whole row in grids; Left/Right are sent as ±1 / ±1 col.
-        if delta.abs() == 1 { 1 } else { ((self.cfg.width - 24.0) / 44.0).max(1.0) as isize }
     }
 
     fn activate(&mut self, shift: bool) -> Task<Message> {
@@ -397,7 +474,8 @@ impl App {
             }
             Message::Tab(t) => {
                 self.tab = t;
-                self.group = 0;
+                self.group = RECENT;
+                self.menu = None;
                 self.selected = 0;
                 self.query.clear();
                 operation::focus(SEARCH)
@@ -455,13 +533,17 @@ impl App {
                     Setting::Palette(v) => self.cfg.palette = v,
                     Setting::Dark(v) => self.cfg.dark = v,
                     Setting::Glass(v) => self.cfg.glass = v,
+                    Setting::Language(v) => {
+                        self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
+                        crate::i18n::set(&self.cfg.language);
+                    }
                 }
                 self.apply_settings();
                 Task::none()
             }
             Message::Record(p) => {
                 self.recording = Some(p);
-                self.status = Some("Tastenkombination drücken … (Esc bricht ab)".into());
+                self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
                 Task::none()
             }
             Message::ConfigureDesktopShortcuts => {
@@ -479,6 +561,11 @@ impl App {
             }
             Message::CloseIfUnfocused if !self.focused && self.window.is_some() => self.close(),
             Message::CloseIfUnfocused => Task::none(),
+            Message::Menu(id) => {
+                self.menu = if self.menu == Some(id) { None } else { Some(id) };
+                Task::none()
+            }
+            Message::Close => self.close(),
             Message::Drag => self.window.map_or(Task::none(), window::drag),
             Message::Resize => self.window.map_or(Task::none(), |id| window::drag_resize(id, Direction::SouthEast)),
         }
@@ -504,8 +591,8 @@ impl App {
         }
         match key {
             Key::Named(Named::Escape) => self.close(),
-            Key::Named(Named::ArrowDown) => self.move_selection(if self.tab == Tab::Clipboard { 1 } else { 2 }),
-            Key::Named(Named::ArrowUp) => self.move_selection(if self.tab == Tab::Clipboard { -1 } else { -2 }),
+            Key::Named(Named::ArrowDown) => self.move_selection(2),
+            Key::Named(Named::ArrowUp) => self.move_selection(-2),
             Key::Named(Named::ArrowRight) if self.tab != Tab::Clipboard && self.query.is_empty() => self.move_selection(1),
             Key::Named(Named::ArrowLeft) if self.tab != Tab::Clipboard && self.query.is_empty() => self.move_selection(-1),
             Key::Named(Named::Enter) => self.activate(mods.shift()),
@@ -517,10 +604,18 @@ impl App {
                 Task::none()
             }
             Key::Named(Named::Tab) if !captured => {
-                let order = [Tab::Clipboard, Tab::Emoji, Tab::Kaomoji, Tab::Symbols];
+                let order = [Tab::Home, Tab::Emoji, Tab::Kaomoji, Tab::Symbols, Tab::Clipboard];
                 let i = order.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let n = if mods.shift() { i + order.len() - 1 } else { i + 1 } % order.len();
                 self.update(Message::Tab(order[n % order.len()]))
+            }
+            Key::Character(c) if !captured && !mods.control() && !mods.alt() && !mods.logo() && matches!(self.tab, Tab::Clipboard | Tab::Kaomoji | Tab::Symbols) => {
+                if self.tab != Tab::Clipboard {
+                    self.tab = Tab::Home;
+                }
+                self.query.push_str(c.as_str());
+                self.selected = 0;
+                operation::focus(SEARCH).chain(operation::move_cursor_to_end(SEARCH))
             }
             Key::Character(c) if mods.control() && c.as_str() == "p" && self.tab == Tab::Clipboard => {
                 let id = history_view_items(self).get(self.selected).map(|i| i.id);
@@ -559,94 +654,155 @@ impl App {
     }
 
     pub fn view(&self, _: window::Id) -> Element<'_, Message> {
-        let tabs = row![
-            tab_button("📋", "Zwischenablage", Tab::Clipboard, self.tab, self.cfg.clipboard_enabled),
-            tab_button("☺", "Emoji", Tab::Emoji, self.tab, self.cfg.emoji_enabled),
-            tab_button("(ツ)", "Kaomoji", Tab::Kaomoji, self.tab, self.cfg.emoji_enabled),
-            tab_button("Ω", "Symbole", Tab::Symbols, self.tab, self.cfg.emoji_enabled),
+        let title = row![
+            text(t("Emojis und mehr", "Emoji and more")).size(12),
             iced::widget::space::horizontal(),
-            tab_button("⚙", "Einstellungen", Tab::Settings, self.tab, true),
+            icon_button(ICON_CLOSE, 14.0, t("Schließen", "Close"), Message::Close),
         ]
-        .spacing(2)
-        .align_y(Alignment::Center);
-        let header = mouse_area(container(tabs).padding([6, 8])).on_press(Message::Drag);
-
-        let body: Element<_> = match self.tab {
+        .align_y(Alignment::Center)
+        .padding([6, 8]);
+        let mut col = column![mouse_area(title).on_press(Message::Drag), self.tab_row()].spacing(2);
+        if matches!(self.tab, Tab::Home | Tab::Emoji) || (self.tab == Tab::Clipboard && !self.query.is_empty()) {
+            let placeholder = match self.tab {
+                Tab::Emoji => t("Emojis suchen", "Search emoji"),
+                Tab::Clipboard => t("Verlauf durchsuchen", "Search history"),
+                _ => t("Suche", "Search"),
+            };
+            col = col.push(container(search_box(placeholder, &self.query)).padding([6, 14]));
+        }
+        col = col.push(match self.tab {
             Tab::Clipboard => self.clipboard_view(),
             Tab::Settings => self.settings_view(),
             _ => self.picker_view(),
-        };
-
-        let mut col = column![header];
-        if self.tab != Tab::Settings {
-            let placeholder = if self.tab == Tab::Clipboard { "Verlauf durchsuchen …" } else { "Suchen: Emoji, Kaomoji, Symbole …" };
-            col = col.push(container(text_input(placeholder, &self.query).id(SEARCH).on_input(Message::Query).padding(8)).padding([0, 8]));
-        }
-        col = col.push(body);
-        let grip = row![iced::widget::space::horizontal(), mouse_area(text("◢").size(12)).on_press(Message::Resize)].padding([0, 4]);
-        let glass = self.cfg.glass;
+        });
+        let grip = row![iced::widget::space::horizontal(), mouse_area(text("◢").size(10)).on_press(Message::Resize)].padding([0, 3]);
+        let (glass, dark) = (self.cfg.glass, self.cfg.dark);
         container(col.push(grip))
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |t: &Theme| {
-                let p = t.extended_palette();
-                let mut bg = p.background.base.color;
+            .style(move |_: &Theme| {
+                let mut bg = if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) };
                 if glass {
-                    bg.a = 0.72;
+                    bg.a = 0.78;
                 }
-                container::Style { background: Some(Background::Color(bg)), border: Border { color: p.background.strong.color, width: 1.0, radius: 10.0.into() }, ..Default::default() }
+                let border = if dark { Color::from_rgb8(0x3A, 0x3A, 0x3A) } else { Color::from_rgb8(0xD8, 0xD8, 0xD8) };
+                container::Style { background: Some(Background::Color(bg)), border: Border { color: border, width: 1.0, radius: 8.0.into() }, ..Default::default() }
             })
             .into()
     }
 
-    fn clipboard_view(&self) -> Element<'_, Message> {
-        if !self.cfg.clipboard_enabled {
-            return centered("Der Zwischenablage-Verlauf ist ausgeschaltet (⚙).");
+    /// Windows-style tab bar: icons with an accent underline; inside a picker the bar
+    /// becomes "← 🕒 categories" like Win+.
+    fn tab_row(&self) -> Element<'_, Message> {
+        let accent = PALETTES[self.cfg.palette.min(5)].1;
+        let picker = matches!(self.tab, Tab::Emoji | Tab::Kaomoji | Tab::Symbols);
+        if !picker || !self.query.is_empty() {
+            let mut r = row![].spacing(4).align_y(Alignment::Center);
+            for (icon, tip, tab, on) in [
+                (Icon::Svg(ICON_HOME), t("Start", "Home"), Tab::Home, self.cfg.emoji_enabled),
+                (Icon::Svg(ICON_SMILEY), "Emoji", Tab::Emoji, self.cfg.emoji_enabled),
+                (Icon::Text(";-)"), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
+                (Icon::Text("Ω"), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
+                (Icon::Svg(ICON_CLIPBOARD), t("Zwischenablage", "Clipboard"), Tab::Clipboard, self.cfg.clipboard_enabled),
+            ] {
+                if on {
+                    r = r.push(tab_button(icon, tip, Message::Tab(tab), self.tab == tab, accent));
+                }
+            }
+            r = r.push(iced::widget::space::horizontal());
+            r = r.push(tab_button(Icon::Svg(ICON_GEAR), t("Einstellungen", "Settings"), Message::Tab(Tab::Settings), self.tab == Tab::Settings, accent));
+            return container(r).padding([0, 8]).into();
         }
-        let items = history_view_items(self);
-        let head = row![
-            text("Zwischenablage").size(14),
-            iced::widget::space::horizontal(),
-            button(text("Alle löschen").size(12)).style(button::text).on_press(Message::ClearAll),
+        let kind = kind_of(self.tab);
+        let mut r = row![
+            tab_button(Icon::Svg(ICON_BACK), t("Zurück", "Back"), Message::Tab(Tab::Home), false, accent),
+            tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent),
         ]
-        .align_y(Alignment::Center)
-        .padding([4, 10]);
-        if items.is_empty() {
-            let msg = if self.history.items.is_empty() { "Noch nichts kopiert.\nKopierte Texte und Bilder erscheinen hier." } else { "Keine Treffer." };
-            return column![head, centered(msg)].into();
+        .spacing(2)
+        .align_y(Alignment::Center);
+        match kind {
+            Kind::Emoji => {
+                for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
+                    r = r.push(tab_button(Icon::Emoji(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
+                }
+            }
+            _ => {
+                let n = if kind == Kind::Kaomoji { KAOMOJI_GROUPS.len() } else { SYMBOL_GROUPS.len() };
+                for i in 0..n {
+                    let name = group_name(kind, i);
+                    r = r.push(tab_button(Icon::Label(name), name, Message::Group(i), self.group == i, accent));
+                }
+            }
         }
-        let list = column(items.iter().enumerate().map(|(i, item)| self.card(item, i == self.selected))).spacing(6).padding([4, 10]);
-        column![head, scrollable(list).id(LIST).height(Length::Fill)].into()
+        container(scrollable(r).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))).padding([0, 8]).into()
     }
 
+    fn clipboard_view(&self) -> Element<'_, Message> {
+        if !self.cfg.clipboard_enabled {
+            return centered(t("Der Zwischenablage-Verlauf ist ausgeschaltet (⚙).", "Clipboard history is turned off (⚙)."));
+        }
+        let items = history_view_items(self);
+        let dark = self.cfg.dark;
+        let head = row![
+            text(t("Zwischenablage", "Clipboard")).size(16),
+            iced::widget::space::horizontal(),
+            button(text(t("Alle löschen", "Clear all")).size(13)).padding([5, 11]).style(move |t, s| card_button(t, s, dark, false)).on_press(Message::ClearAll),
+        ]
+        .align_y(Alignment::Center)
+        .padding([8, 16]);
+        if items.is_empty() {
+            let msg = if self.history.items.is_empty() { t("Hier wird alles angezeigt, was du kopierst.", "Everything you copy shows up here.") } else { t("Keine Treffer.", "No results.") };
+            return column![head, centered(msg)].into();
+        }
+        let list = column(items.iter().enumerate().map(|(i, item)| self.card(item, i == self.selected))).spacing(8).padding(iced::Padding { top: 2.0, right: 18.0, bottom: 8.0, left: 16.0 });
+        column![head, scrollable(list).id(LIST).direction(thin()).height(Length::Fill)].into()
+    }
+
+    /// A history entry like Win+V: content left, "…" top right, pin bottom right;
+    /// "…" opens "paste as text" and "delete" over the right part of the card.
     fn card<'a>(&'a self, item: &'a history::Item, selected: bool) -> Element<'a, Message> {
+        let dark = self.cfg.dark;
         let preview: Element<_> = match &item.content {
-            Content::Text { text: t, .. } => text(preview_text(t)).size(13).into(),
+            Content::Text { text: t, .. } => text(preview_text(t)).size(14).into(),
             Content::Image { width, height, .. } => match self.thumbs.get(&item.id) {
-                Some(h) => column![image(h.clone()).height(Length::Fixed(110.0)), text(format!("{width} × {height}")).size(11)].spacing(2).into(),
-                None => text(format!("Bild {width} × {height}")).size(13).into(),
+                Some(h) => image(h.clone()).height(Length::Fixed(72.0)).into(),
+                None => text(format!("{} {width} × {height}", t("Bild", "Image"))).size(14).into(),
             },
         };
-        let mut actions = column![
-            icon_button(if item.pinned { "📌" } else { "📍" }, if item.pinned { "Lösen" } else { "Anheften" }, Message::Pin(item.id)),
-            icon_button("🗑", "Löschen", Message::Delete(item.id)),
-        ]
-        .spacing(2);
-        if matches!(&item.content, Content::Text { html: Some(_), .. }) {
-            actions = actions.push(icon_button("T", "Als reinen Text einfügen", Message::Pick(item.id, true)));
-        }
-        let body = button(container(preview).width(Length::Fill)).style(button::text).padding(8).on_press(Message::Pick(item.id, false));
-        let pinned = item.pinned;
-        container(row![body, actions].align_y(Alignment::Start))
+        let body = button(container(preview).width(Length::Fill).height(Length::Shrink))
+            .padding(iced::Padding { top: 12.0, right: 4.0, bottom: 12.0, left: 14.0 })
+            .width(Length::Fill)
+            .style(|_, _| button::Style::default())
+            .on_press(Message::Pick(item.id, false));
+        let side: Element<_> = if self.menu == Some(item.id) {
+            let plain = matches!(&item.content, Content::Text { .. });
+            row![
+                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügen", "Paste as text"), Message::Pick(item.id, true))),
+                icon_button(ICON_TRASH, 18.0, t("Löschen", "Delete"), Message::Delete(item.id)),
+                icon_button(ICON_MORE, 16.0, t("Schließen", "Close"), Message::Menu(item.id)),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            column![
+                icon_button(ICON_MORE, 16.0, t("Weitere Optionen", "More options"), Message::Menu(item.id)),
+                iced::widget::space::vertical(),
+                icon_button(if item.pinned { ICON_PIN_FILLED } else { ICON_PIN }, 16.0, if item.pinned { t("Lösen", "Unpin") } else { t("Anheften", "Pin") }, Message::Pin(item.id)),
+            ]
+            .into()
+        };
+        container(row![body, container(side).padding(6).height(Length::Fill)].height(Length::Fixed(88.0)))
             .style(move |t: &Theme| {
-                let p = t.extended_palette();
+                let text_color = t.palette().text;
                 container::Style {
-                    background: Some(Background::Color(p.background.weak.color)),
+                    background: Some(Background::Color(if dark { Color::from_rgb8(0x2D, 0x2D, 0x2D) } else { Color::from_rgb8(0xFB, 0xFB, 0xFB) })),
                     border: Border {
-                        color: if selected { p.primary.base.color } else if pinned { p.primary.weak.color } else { Color::TRANSPARENT },
+                        color: if selected { text_color } else if dark { Color::from_rgb8(0x1C, 0x1C, 0x1C) } else { Color::from_rgb8(0xE5, 0xE5, 0xE5) },
                         width: if selected { 2.0 } else { 1.0 },
-                        radius: 8.0.into(),
+                        radius: 7.0.into(),
                     },
+                    shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.08), offset: iced::Vector::new(0.0, 1.0), blur_radius: 2.0 },
                     ..Default::default()
                 }
             })
@@ -655,75 +811,88 @@ impl App {
 
     fn picker_view(&self) -> Element<'_, Message> {
         if !self.cfg.emoji_enabled {
-            return centered("Das Emoji-Panel ist ausgeschaltet (⚙).");
-        }
-        let mut col = column![].spacing(6).padding([4, 10]);
-        if self.query.is_empty() {
-            let groups: Element<_> = match self.tab {
-                Tab::Emoji => row(EMOJI_GROUPS.iter().enumerate().map(|(i, (icon, name))| group_button(icon, name, i, self.group, true))).spacing(1).wrap().into(),
-                Tab::Kaomoji => row(KAOMOJI_GROUPS.iter().enumerate().map(|(i, name)| group_button(name, name, i, self.group, false))).spacing(1).wrap().into(),
-                _ => row(SYMBOL_GROUPS.iter().enumerate().map(|(i, name)| group_button(name, name, i, self.group, false))).spacing(1).wrap().into(),
-            };
-            col = col.push(groups);
-        }
-        if self.tab == Tab::Emoji {
-            col = col.push(
-                row(std::iter::once(text("Hautton").size(12).into()).chain(
-                    SKIN_TONES.iter().enumerate().map(|(i, s)| {
-                        let active = self.cfg.skin_tone as usize == i;
-                        button(emoji_text(s).size(16)).padding([2, 4]).style(if active { button::secondary } else { button::text }).on_press(Message::SkinTone(i as u8)).into()
-                    }),
-                ))
-                .spacing(2)
-                .align_y(Alignment::Center),
-            );
+            return centered(t("Das Emoji-Panel ist ausgeschaltet (⚙).", "The emoji panel is turned off (⚙)."));
         }
         let tone = self.cfg.skin_tone;
         let mut grid = column![].spacing(6);
-        let kind = match self.tab {
-            Tab::Kaomoji => Kind::Kaomoji,
-            Tab::Symbols => Kind::Symbol,
-            _ => Kind::Emoji,
-        };
-        let recent: Vec<_> = recent_entries(self).into_iter().filter(|e| e.kind == kind).collect();
-        if self.query.is_empty() && !recent.is_empty() {
-            grid = grid.push(text("Zuletzt verwendet").size(12));
-            grid = grid.push(row(recent.iter().map(|e| self.cell(e, tone, false))).spacing(2).wrap());
-            grid = grid.push(text("Alle").size(12));
+        let mut index = 0;
+        let secs = sections(self);
+        if secs.iter().all(|s| s.2.is_empty()) {
+            grid = grid.push(text(t("Keine Treffer.", "No results.")).size(13));
         }
-        let list = entries(self);
-        if list.is_empty() {
-            grid = grid.push(text("Keine Treffer.").size(13));
+        for (title, kind, list) in secs {
+            let jump = (self.tab == Tab::Home && self.query.is_empty()).then(|| match kind {
+                Kind::Emoji => Tab::Emoji,
+                Kind::Kaomoji => Tab::Kaomoji,
+                Kind::Symbol => Tab::Symbols,
+            });
+            let mut head = row![text(title).size(14), iced::widget::space::horizontal()].align_y(Alignment::Center);
+            if let Some(tab) = jump {
+                head = head.push(icon_button(ICON_CHEVRON, 14.0, t("Mehr", "More"), Message::Tab(tab)));
+            }
+            if kind == Kind::Emoji && self.tab == Tab::Emoji && index == 0 {
+                head = head.push(self.tone_button());
+            }
+            grid = grid.push(container(head).padding([6, 0]));
+            let n = cols(kind, self.cfg.width);
+            for chunk in list.chunks(n) {
+                let mut r = row![].spacing(6);
+                for e in chunk {
+                    r = r.push(self.cell(e, tone, index == self.selected));
+                    index += 1;
+                }
+                for _ in chunk.len()..n {
+                    r = r.push(iced::widget::space::horizontal());
+                }
+                grid = grid.push(r);
+            }
         }
-        grid = grid.push(row(list.iter().enumerate().map(|(i, e)| self.cell(e, tone, i == self.selected))).spacing(2).wrap());
-        col = col.push(scrollable(grid.padding(iced::Padding { right: 12.0, ..Default::default() })).id(LIST).height(Length::Fill));
+        let mut col = column![scrollable(grid.padding(iced::Padding { top: 0.0, right: 18.0, bottom: 8.0, left: 16.0 })).id(LIST).direction(thin()).height(Length::Fill)];
         if !self.pending.is_empty() {
             col = col.push(
-                row![
-                    text(&self.pending).size(18).width(Length::Fill),
-                    button(text("✕").size(12)).style(button::text).on_press(Message::ClearPending),
-                    button(text("Einfügen").size(12)).on_press(Message::InsertPending),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        emoji_text(&self.pending).size(18).width(Length::Fill),
+                        button(text(t("Verwerfen", "Discard")).size(12)).style(button::text).on_press(Message::ClearPending),
+                        button(text(t("Einfügen", "Paste")).size(12)).on_press(Message::InsertPending),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 14]),
             );
-        } else {
-            col = col.push(text("Klick: einfügen · Umschalt+Klick oder Rechtsklick: mehrere sammeln").size(11));
         }
         col.into()
     }
 
+    /// Skin tone picker: one swatch that cycles through the six tones.
+    fn tone_button(&self) -> Element<'_, Message> {
+        let tone = self.cfg.skin_tone as usize % SKIN_TONES.len();
+        let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(button::text).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
+        iced::widget::tooltip(b, text(t("Hautton", "Skin tone")).size(12), iced::widget::tooltip::Position::Left).into()
+    }
+
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
         let s = e.with_tone(tone);
-        let t = match e.kind {
-            Kind::Kaomoji => text(s).size(15),
-            Kind::Emoji => emoji_text(s).size(22),
-            Kind::Symbol => text(s).size(20),
+        let dark = self.cfg.dark;
+        let (label, height, tile) = match e.kind {
+            Kind::Emoji => (emoji_text(s).size(28), 52.0, false),
+            Kind::Kaomoji => (text(s).size(13), 40.0, true),
+            Kind::Symbol => (text(s).size(17), 44.0, true),
         };
-        let b = button(t).padding([4, 6]).style(if selected { button::secondary } else { button::text });
-        mouse_area(b.on_press(Message::Insert(s, false)))
-            .on_right_press(Message::Insert(s, true))
-            .into()
+        let b = button(container(label).center(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(0)
+            .style(move |t, st| {
+                let mut style = card_button(t, st, dark, selected);
+                if !tile && !selected && st == button::Status::Active {
+                    style.background = None;
+                    style.border.color = Color::TRANSPARENT;
+                }
+                style
+            });
+        mouse_area(b.on_press(Message::Insert(s, false))).on_right_press(Message::Insert(s, true)).into()
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
@@ -734,12 +903,12 @@ impl App {
             row![
                 text(label).width(Length::Fixed(130.0)),
                 text(if recording { "…".to_string() } else { value.to_string() }).width(Length::Fill),
-                button(text("Ändern").size(12)).on_press(Message::Record(panel)),
+                button(text(t("Ändern", "Change")).size(12)).on_press(Message::Record(panel)),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
         };
-        let palettes = row(PALETTES.iter().enumerate().map(|(i, (name, color))| -> Element<'_, Message> {
+        let palettes = row(PALETTES.iter().enumerate().map(|(i, (_, color))| -> Element<'_, Message> {
             let color = *color;
             let active = c.palette == i;
             let b = button(text(if active { "✓" } else { " " }).size(12).center())
@@ -747,49 +916,57 @@ impl App {
                 .height(Length::Fixed(28.0))
                 .style(move |_: &Theme, _| button::Style { background: Some(Background::Color(color)), text_color: Color::WHITE, border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })
                 .on_press(Message::Set(Setting::Palette(i)));
-            iced::widget::tooltip(b, text(*name).size(12), iced::widget::tooltip::Position::Bottom).into()
+            iced::widget::tooltip(b, text(palette_name(i)).size(12), iced::widget::tooltip::Position::Bottom).into()
         }))
         .spacing(6);
         let mut col = column![
             text("Panels").size(15),
-            checkbox(c.clipboard_enabled).label("Zwischenablage-Verlauf").on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
-            checkbox(c.emoji_enabled).label("Emoji-, Kaomoji- und Symbol-Panel").on_toggle(|v| Message::Set(Setting::EmojiEnabled(v))),
-            text("Tastenkürzel").size(15),
-            shortcut("Zwischenablage", &c.hotkey_clipboard, Panel::Clipboard),
-            shortcut("Emoji-Panel", &c.hotkey_emoji, Panel::Emoji),
+            checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
+            checkbox(c.emoji_enabled).label(t("Emoji-, Kaomoji- und Symbol-Panel", "Emoji, kaomoji and symbol panel")).on_toggle(|v| Message::Set(Setting::EmojiEnabled(v))),
+            text(t("Tastenkürzel", "Shortcuts")).size(15),
+            shortcut(t("Zwischenablage", "Clipboard"), &c.hotkey_clipboard, Panel::Clipboard),
+            shortcut(t("Emoji-Panel", "Emoji panel"), &c.hotkey_emoji, Panel::Emoji),
         ]
         .spacing(8)
         .padding([4, 14]);
         if wayland {
             col = col.push(
                 row![
-                    text("Unter Wayland vergibt der Desktop die Kürzel.").size(12).width(Length::Fill),
-                    button(text("Im System ändern").size(12)).on_press(Message::ConfigureDesktopShortcuts),
+                    text(t("Unter Wayland vergibt der Desktop die Kürzel.", "On Wayland the desktop assigns the shortcuts.")).size(12).width(Length::Fill),
+                    button(text(t("Im System ändern", "Change in system")).size(12)).on_press(Message::ConfigureDesktopShortcuts),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
         col = col
-            .push(text("Einfügen").size(15))
-            .push(checkbox(c.auto_paste).label("Direkt in die vorherige App einfügen").on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
-            .push(row![text("Einfüge-Tasten").width(Length::Fixed(130.0)), pick_list(&PASTE_KEYS[..], PASTE_KEYS.iter().find(|k| **k == c.paste_keys), |k| Message::Set(Setting::PasteKeys(k)))].spacing(8).align_y(Alignment::Center));
+            .push(text(t("Einfügen", "Paste")).size(15))
+            .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügen", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
+            .push(row![text(t("Einfüge-Tasten", "Paste keys")).width(Length::Fixed(130.0)), pick_list(&PASTE_KEYS[..], PASTE_KEYS.iter().find(|k| **k == c.paste_keys), |k| Message::Set(Setting::PasteKeys(k)))].spacing(8).align_y(Alignment::Center));
         if wayland {
-            col = col.push(button(text("Einfüge-Berechtigung neu anfragen").size(12)).on_press(Message::RequestPastePermission));
+            col = col.push(button(text(t("Einfüge-Berechtigung neu anfragen", "Ask for paste permission again")).size(12)).on_press(Message::RequestPastePermission));
         }
         col = col
-            .push(text("Verlauf").size(15))
-            .push(checkbox(c.persist_history).label("Verlauf nach Neustart behalten (Angeheftetes bleibt immer)").on_toggle(|v| Message::Set(Setting::Persist(v))))
-            .push(row![text("Max. Einträge").width(Length::Fixed(130.0)), pick_list(&MAX_ITEMS[..], MAX_ITEMS.iter().find(|m| **m == c.max_items), |m| Message::Set(Setting::MaxItems(m)))].spacing(8).align_y(Alignment::Center))
-            .push(text("Aussehen").size(15))
+            .push(text(t("Verlauf", "History")).size(15))
+            .push(checkbox(c.persist_history).label(t("Verlauf nach Neustart behalten (Angeheftetes bleibt immer)", "Keep history after restart (pinned items always stay)")).on_toggle(|v| Message::Set(Setting::Persist(v))))
+            .push(row![text(t("Max. Einträge", "Max. entries")).width(Length::Fixed(130.0)), pick_list(&MAX_ITEMS[..], MAX_ITEMS.iter().find(|m| **m == c.max_items), |m| Message::Set(Setting::MaxItems(m)))].spacing(8).align_y(Alignment::Center))
+            .push(text(t("Aussehen", "Appearance")).size(15))
+            .push(
+                row![
+                    text(t("Sprache", "Language")).width(Length::Fixed(130.0)),
+                    pick_list(LANGUAGES.map(|l| l.1), LANGUAGES.iter().find(|l| l.0 == c.language).map(|l| l.1), |v| Message::Set(Setting::Language(v))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
             .push(palettes)
-            .push(checkbox(c.dark).label("Dunkles Design").on_toggle(|v| Message::Set(Setting::Dark(v))))
-            .push(checkbox(c.glass).label("Glas-Look (durchscheinend, ab nächstem Öffnen)").on_toggle(|v| Message::Set(Setting::Glass(v))));
+            .push(checkbox(c.dark).label(t("Dunkles Design", "Dark mode")).on_toggle(|v| Message::Set(Setting::Dark(v))))
+            .push(checkbox(c.glass).label(t("Glas-Look (durchscheinend, ab nächstem Öffnen)", "Glass look (translucent, from next opening)")).on_toggle(|v| Message::Set(Setting::Glass(v))));
         if let Some(s) = &self.status {
             col = col.push(text(s.clone()).size(12));
         }
-        col = col.push(text(format!("Konfiguration: {}", crate::config::config_dir().join("config.json").display())).size(11));
-        scrollable(col).height(Length::Fill).into()
+        col = col.push(text(format!("{}: {}", t("Konfiguration", "Configuration"), crate::config::config_dir().join("config.json").display())).size(11));
+        scrollable(col).direction(thin()).height(Length::Fill).into()
     }
 }
 
@@ -843,22 +1020,96 @@ fn centered(msg: &str) -> Element<'_, Message> {
     container(text(msg).size(13).center()).center(Length::Fill).into()
 }
 
-fn tab_button<'a>(icon: &'a str, tip: &'a str, tab: Tab, current: Tab, enabled: bool) -> Element<'a, Message> {
-    let label = if icon.chars().next().is_some_and(|c| c as u32 >= 0x1F000) { emoji_text(icon) } else { text(icon) };
-    let b = button(label.size(16)).padding([4, 10]).style(if tab == current { button::secondary } else { button::text });
-    iced::widget::tooltip(b.on_press_maybe(enabled.then_some(Message::Tab(tab))), text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+/// Thin overlay-style scrollbar like Windows 11.
+fn thin() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(3))
 }
 
-fn group_button<'a>(label: &'a str, tip: &'a str, i: usize, current: usize, emoji: bool) -> Element<'a, Message> {
-    let label = if emoji { emoji_text(label) } else { text(label) };
-    let b = button(label.size(14)).padding([3, 6]).style(if i == current { button::secondary } else { button::text }).on_press(Message::Group(i));
+const ICON_CLOSE: &[u8] = include_bytes!("icons/close.svg");
+const ICON_MORE: &[u8] = include_bytes!("icons/more.svg");
+const ICON_PIN: &[u8] = include_bytes!("icons/pin.svg");
+const ICON_PIN_FILLED: &[u8] = include_bytes!("icons/pin_filled.svg");
+const ICON_TRASH: &[u8] = include_bytes!("icons/trash.svg");
+const ICON_PASTE_TEXT: &[u8] = include_bytes!("icons/paste_text.svg");
+const ICON_BACK: &[u8] = include_bytes!("icons/back.svg");
+const ICON_CLOCK: &[u8] = include_bytes!("icons/clock.svg");
+const ICON_HOME: &[u8] = include_bytes!("icons/home.svg");
+const ICON_SMILEY: &[u8] = include_bytes!("icons/smiley.svg");
+const ICON_CLIPBOARD: &[u8] = include_bytes!("icons/clipboard.svg");
+const ICON_GEAR: &[u8] = include_bytes!("icons/gear.svg");
+const ICON_SEARCH: &[u8] = include_bytes!("icons/search.svg");
+const ICON_CHEVRON: &[u8] = include_bytes!("icons/chevron.svg");
+
+enum Icon {
+    Svg(&'static [u8]),
+    Text(&'static str),
+    Emoji(&'static str),
+    Label(&'static str),
+}
+
+/// Monochrome icon tinted with the theme's text colour.
+fn svg_icon(bytes: &'static [u8], size: f32) -> iced::widget::Svg<'static> {
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
+}
+
+fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
+    let content: Element<_> = match icon {
+        Icon::Svg(b) => svg_icon(b, 20.0).into(),
+        Icon::Text(t) => text(t).size(15).into(),
+        Icon::Emoji(t) => emoji_text(t).size(17).into(),
+        Icon::Label(t) => text(t).size(13).into(),
+    };
+    let bar = container(iced::widget::space::horizontal())
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(3.0))
+        .style(move |_: &Theme| container::Style { background: active.then_some(Background::Color(accent)), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() });
+    let b = button(column![container(content).height(Length::Fixed(22.0)).center_y(Length::Fixed(22.0)), bar].spacing(5).align_x(Alignment::Center))
+        .padding([6, 10])
+        .style(button::text)
+        .on_press(msg);
     iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
 }
 
-fn icon_button(icon: &'static str, tip: &'static str, msg: Message) -> Element<'static, Message> {
-    let label = if icon.chars().next().is_some_and(|c| c as u32 >= 0x1F000) { emoji_text(icon) } else { text(icon) };
-    let b = button(label.size(13)).padding([3, 6]).style(button::text).on_press(msg);
-    iced::widget::tooltip(b, text(tip.to_string()).size(12), iced::widget::tooltip::Position::Left).into()
+fn icon_button(icon: &'static [u8], size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
+    let b = button(svg_icon(icon, size)).padding(6).style(button::text).on_press(msg);
+    iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
+}
+
+fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> {
+    let input = text_input(placeholder, value).id(SEARCH).on_input(Message::Query).padding([7, 4]).size(14).style(|t: &Theme, s| {
+        let mut st = text_input::default(t, s);
+        st.border = Border::default();
+        st.background = Background::Color(Color::TRANSPARENT);
+        st
+    });
+    let accent = |t: &Theme| t.palette().primary;
+    container(row![svg_icon(ICON_SEARCH, 15.0), input].spacing(6).align_y(Alignment::Center))
+        .padding([0, 10])
+        .style(move |t: &Theme| {
+            let p = t.extended_palette();
+            container::Style {
+                background: Some(Background::Color(p.background.weakest.color)),
+                border: Border { color: accent(t), width: 1.0, radius: 5.0.into() },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+/// Light "card" button look of Windows 11 (tiles, t("Alle löschen", "Clear all")).
+fn card_button(t: &Theme, status: button::Status, dark: bool, selected: bool) -> button::Style {
+    let base = if dark { Color::from_rgb8(0x2D, 0x2D, 0x2D) } else { Color::from_rgb8(0xFB, 0xFB, 0xFB) };
+    let hover = if dark { Color::from_rgb8(0x36, 0x36, 0x36) } else { Color::from_rgb8(0xF0, 0xF0, 0xF0) };
+    let border = if dark { Color::from_rgb8(0x1C, 0x1C, 0x1C) } else { Color::from_rgb8(0xE0, 0xE0, 0xE0) };
+    button::Style {
+        background: Some(Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { hover } else { base })),
+        text_color: t.palette().text,
+        border: Border { color: if selected { t.palette().text } else { border }, width: if selected { 2.0 } else { 1.0 }, radius: 5.0.into() },
+        ..Default::default()
+    }
 }
 
 /// Windows: open at the mouse cursor like Win+V. Elsewhere the window manager places it.

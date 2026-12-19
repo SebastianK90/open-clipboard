@@ -42,20 +42,23 @@ impl Entry {
     }
 }
 
-pub const EMOJI_GROUPS: [(&str, &str); 9] = [
-    ("😀", "Smileys"),
-    ("👋", "Menschen"),
-    ("🐱", "Tiere & Natur"),
-    ("🍕", "Essen"),
-    ("✈️", "Reisen"),
-    ("⚽", "Aktivitäten"),
-    ("💡", "Objekte"),
-    ("❤️", "Symbole"),
-    ("🏁", "Flaggen"),
+/// (icon, German, English)
+pub const EMOJI_GROUPS: [(&str, &str, &str); 9] = [
+    ("😀", "Smileys", "Smileys"),
+    ("👋", "Menschen", "People"),
+    ("🐱", "Tiere & Natur", "Animals & nature"),
+    ("🍕", "Essen", "Food"),
+    ("✈️", "Reisen", "Travel"),
+    ("⚽", "Aktivitäten", "Activities"),
+    ("💡", "Objekte", "Objects"),
+    ("❤️", "Symbole", "Symbols"),
+    ("🏁", "Flaggen", "Flags"),
 ];
 
-pub const SYMBOL_GROUPS: [&str; 7] = ["Satzzeichen", "Währung", "Pfeile", "Mathe", "Latein", "Griechisch", "Sonstige"];
-pub const KAOMOJI_GROUPS: [&str; 6] = ["Fröhlich", "Liebe", "Traurig", "Wütend", "Tiere", "Sonstige"];
+pub const SYMBOL_GROUPS: [(&str, &str); 7] =
+    [("Satzzeichen", "Punctuation"), ("Währung", "Currency"), ("Pfeile", "Arrows"), ("Mathe", "Math"), ("Latein", "Latin"), ("Griechisch", "Greek"), ("Sonstige", "Other")];
+pub const KAOMOJI_GROUPS: [(&str, &str); 6] =
+    [("Fröhlich", "Happy"), ("Liebe", "Love"), ("Traurig", "Sad"), ("Wütend", "Angry"), ("Tiere", "Animals"), ("Sonstige", "Other")];
 
 /// "symbol keywords" per line, grouped by blank-line separated blocks matching SYMBOL_GROUPS.
 const SYMBOLS: &str = "\

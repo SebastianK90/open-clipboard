@@ -33,6 +33,8 @@ pub struct Config {
     pub height: f32,
     /// Skin tone index 0 (default yellow) ..= 5.
     pub skin_tone: u8,
+    /// "auto" (system language), "de" or "en".
+    pub language: String,
 }
 
 impl Default for Config {
@@ -54,6 +56,7 @@ impl Default for Config {
             width: 380.0,
             height: 500.0,
             skin_tone: 0,
+            language: "auto".into(),
         }
     }
 }

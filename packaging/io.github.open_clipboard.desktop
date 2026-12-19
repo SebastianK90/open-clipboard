@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=open-clipboard
-Comment=Zwischenablage-Verlauf und Emoji-Panel
+Comment=Clipboard history and emoji panel
+Comment[de]=Zwischenablage-Verlauf und Emoji-Panel
 Exec=open-clipboard
 Icon=io.github.open_clipboard
 Terminal=false

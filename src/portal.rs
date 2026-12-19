@@ -129,8 +129,8 @@ async fn bind(bindings: Vec<(Combo, Panel)>) -> Result<(), String> {
         .iter()
         .map(|(c, p)| {
             let (id, desc) = match p {
-                Panel::Clipboard => ("clipboard", "Zwischenablage-Verlauf anzeigen"),
-                Panel::Emoji => ("emoji", "Emoji-Panel anzeigen"),
+                Panel::Clipboard => ("clipboard", crate::i18n::t("Zwischenablage-Verlauf anzeigen", "Show clipboard history")),
+                Panel::Emoji => ("emoji", crate::i18n::t("Emoji-Panel anzeigen", "Show emoji panel")),
             };
             NewShortcut::new(id, desc).preferred_trigger(c.to_xdg().as_str())
         })

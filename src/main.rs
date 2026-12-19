@@ -6,19 +6,20 @@ mod config;
 mod events;
 mod history;
 mod hotkey;
+mod i18n;
 mod ipc;
 mod paste;
 #[cfg(target_os = "linux")]
 mod portal;
 mod ui;
 
-const HELP: &str = "open-clipboard – Zwischenablage-Verlauf und Emoji-Panel
+const HELP: &str = "open-clipboard - clipboard history and emoji panel
 
-Aufruf:
-  open-clipboard            startet im Hintergrund (läuft es schon: Verlauf öffnen)
-  open-clipboard toggle     Verlauf öffnen/schließen
-  open-clipboard emoji      Emoji-Panel öffnen/schließen
-  open-clipboard quit       beenden
+Usage:
+  open-clipboard            start in the background (if already running: show history)
+  open-clipboard toggle     show/hide clipboard history
+  open-clipboard emoji      show/hide the emoji panel
+  open-clipboard quit       quit
   open-clipboard autostart on|off
 ";
 
@@ -30,19 +31,19 @@ fn main() {
         Some("autostart") => {
             let on = args.get(1).map(String::as_str) != Some("off");
             return match integration::autostart(on) {
-                Ok(()) => println!("Autostart {}", if on { "aktiviert" } else { "deaktiviert" }),
+                Ok(()) => println!("Autostart {}", if on { "enabled" } else { "disabled" }),
                 Err(e) => eprintln!("Autostart: {e}"),
             };
         }
         Some(cmd @ ("toggle" | "clipboard" | "emoji" | "quit")) => {
             if !ipc::send(cmd) {
-                eprintln!("open-clipboard läuft nicht.");
+                eprintln!("open-clipboard is not running.");
                 std::process::exit(1);
             }
             return;
         }
         Some(other) => {
-            eprintln!("Unbekannt: {other}\n\n{HELP}");
+            eprintln!("Unknown command: {other}\n\n{HELP}");
             std::process::exit(2);
         }
         None => {}
@@ -56,6 +57,7 @@ fn main() {
 
 fn run() {
     let cfg = config::Config::load();
+    i18n::set(&cfg.language);
     events::init();
     if let Err(e) = ipc::serve() {
         eprintln!("open-clipboard: IPC unavailable: {e}");
@@ -98,7 +100,7 @@ mod integration {
     #[cfg(target_os = "linux")]
     fn desktop_entry(autostart: bool) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName=open-clipboard\nComment=Zwischenablage-Verlauf und Emoji-Panel\nExec=\"{}\"\nIcon=edit-paste\nTerminal=false\nCategories=Utility;\n{}",
+            "[Desktop Entry]\nType=Application\nName=open-clipboard\nComment=Clipboard history and emoji panel\nExec=\"{}\"\nIcon=edit-paste\nTerminal=false\nCategories=Utility;\n{}",
             exe(),
             if autostart { "X-GNOME-Autostart-enabled=true\n" } else { "NoDisplay=false\n" }
         )
@@ -123,7 +125,7 @@ mod integration {
 
     #[cfg(target_os = "linux")]
     pub fn autostart(on: bool) -> Result<(), String> {
-        let p = autostart_path().ok_or("kein Konfigurationsordner")?;
+        let p = autostart_path().ok_or("no config directory")?;
         if on {
             std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
             std::fs::write(&p, desktop_entry(true)).map_err(|e| e.to_string())
@@ -145,7 +147,7 @@ mod integration {
         unsafe {
             let mut h = std::ptr::null_mut();
             if RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_SET_VALUE, &mut h) != 0 {
-                return Err("Registry nicht beschreibbar".into());
+                return Err("registry not writable".into());
             }
             let r = if on {
                 RegSetValueExW(h, name.as_ptr(), 0, REG_SZ, val.as_ptr() as *const u8, (val.len() * 2) as u32)
@@ -153,7 +155,7 @@ mod integration {
                 RegDeleteValueW(h, name.as_ptr())
             };
             RegCloseKey(h);
-            if r == 0 || !on { Ok(()) } else { Err(format!("Fehler {r}")) }
+            if r == 0 || !on { Ok(()) } else { Err(format!("error {r}")) }
         }
     }
 }

@@ -1,29 +1,31 @@
 # open-clipboard
 
-Zwischenablage-Verlauf (wie **Win+V**) und Emoji-Panel (wie **Win+.**) in Rust – für **Windows** und **Linux** (getestet für KDE Plasma unter Wayland, läuft auch unter X11).
+Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English and German (follows the system language, switchable in settings).
 
-## Funktionen
+## Features
 
-- **Verlauf**: Texte (inkl. HTML-Formatierung) und Bilder, Duplikate wandern nach oben, Suche, Anheften (📌 bleibt bei „Alle löschen“ und nach Neustart), Löschen, „Als reinen Text einfügen“.
-- **Emoji-Panel** auf eigenem Kürzel, Umschalten zwischen 📋 und ☺ (plus Kaomoji `(ツ)` und Symbole `Ω`).
-- **Tippen zum Suchen** – eine Suche findet Emoji, Kaomoji und Symbole gleichzeitig (`heart`, `cat`, `party`, `euro`, `pfeil` …).
-- **Zuletzt verwendet** zuerst, **Hauttöne** (6 Stufen).
-- Auswahl wird **direkt in die vorherige App eingefügt**; beim Emoji-Einfügen bleibt **deine Zwischenablage unverändert** (sie wird danach wiederhergestellt).
-- Emoji, die deine Schrift nicht darstellen kann, werden **ausgeblendet** (keine leeren Kästchen).
-- **Mehrere nacheinander**: Umschalt+Klick, Rechtsklick oder Umschalt+Enter sammelt, Klick/Enter fügt alles ein.
-- Panel **frei skalierbar** (Ecke ◢ unten rechts, Größe wird gemerkt), oben am Reiterbalken verschiebbar.
-- **6 Farbpaletten**, Hell/Dunkel, optionaler **Glas-Look**.
-- Zwischenablage-Verlauf und Emoji-Panel **einzeln abschaltbar**, **eigene Tastenkürzel** (⚙ → „Ändern“ und Kombination drücken).
-- Passwort-Manager werden respektiert (KeePass & Co. markieren Geheimnisse; die landen nicht im Verlauf).
+- **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts); delete; "Paste as text" via the `…` menu on each entry.
+- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
+- **Type to search**: one search finds emoji, kaomoji and symbols at once (`heart`, `cat`, `party`, `euro`, `arrow` …).
+- **Recently used** first, **skin tones** (six).
+- Picks are **typed straight into the app you were using**; when inserting emoji **your clipboard is left as it was** (it is restored afterwards).
+- Emoji your font can't draw are **hidden** (no empty boxes).
+- **Pick several in a row**: Shift+click, right-click or Shift+Enter collects; click/Enter inserts everything.
+- **Resizable** panel (grip ◢ bottom right, size is remembered), drag it by the title row.
+- **Six colour palettes**, light/dark, optional **glass look**.
+- Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (⚙ → "Change", then press the combination).
+- Password managers are respected (KeePass & co. mark secrets; they never enter the history).
 
-Tastatur im Panel: Pfeiltasten wählen, Enter einfügen, Umschalt+Enter sammeln/als Text, Entf löscht (bei leerer Suche), Strg+P heftet an, Tab wechselt den Reiter, Esc schließt.
+Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
+
+GIFs are not supported.
 
 ## Windows
 
-`open-clipboard.exe` starten. Win+V und Win+. werden übernommen (der Windows-eigene Verlauf/Emoji-Dialog öffnet sich dann nicht mehr, solange open-clipboard läuft).
-Autostart: `open-clipboard.exe autostart on` (aus: `off`).
+Run `open-clipboard.exe`. It takes over Win+V and Win+. (the built-in Windows panel no longer opens while open-clipboard is running).
+Autostart: `open-clipboard.exe autostart on` (`off` to remove).
 
-## Linux / CachyOS mit KDE Plasma (AppImage)
+## Linux / CachyOS with KDE Plasma (AppImage)
 
 ```sh
 chmod +x open-clipboard-x86_64.AppImage
@@ -31,46 +33,46 @@ chmod +x open-clipboard-x86_64.AppImage
 ./open-clipboard-x86_64.AppImage &
 ```
 
-Beim ersten Start fragt Plasma zweimal:
+On first start Plasma asks twice:
 
-1. **Tastenkürzel** (Meta+V, Meta+.) – bestätigen. Plasma belegt Meta+V schon mit Klipper und Meta+. mit dem Emoji-Auswähler: in *Systemeinstellungen → Tastatur → Kurzbefehle* bei Klipper „Zwischenablage-Einträge an Mausposition anzeigen“ und beim „Emoji-Auswahl“ das Kürzel entfernen, dann in open-clipboard ⚙ → „Im System ändern“.
-2. **„Eingabegeräte steuern“** (für Auto-Paste) – erlauben und **„Nicht erneut fragen“** anhaken. Danach fügt open-clipboard ohne Rückfrage ein.
+1. **Shortcuts** (Meta+V, Meta+.) – confirm. Plasma already uses Meta+V for Klipper and Meta+. for its emoji selector: in *System Settings → Keyboard → Shortcuts* remove the shortcut from Klipper's "Show clipboard items at mouse position" and from "Emoji Selector", then use ⚙ → "Change in system" in open-clipboard.
+2. **"Control input devices"** (for auto-paste) – allow and tick **"Don't ask again"**. After that open-clipboard pastes without asking.
 
-### Warum das unter Wayland so gelöst ist
+### How Wayland is handled
 
-Wayland erlaubt normalen Programmen weder fremde Zwischenablagen mitzulesen noch Tastendrücke an andere Fenster zu schicken. open-clipboard nutzt deshalb:
+Wayland lets normal apps neither read other apps' clipboard nor send keystrokes to other windows. open-clipboard therefore uses:
 
-- **Mitlesen**: das Protokoll `wlr-data-control` (KWin, Hyprland, Sway …) – ereignisgesteuert, kein Polling, keine Hilfsprozesse.
-- **Einfügen**: das **RemoteDesktop-Portal** (xdg-desktop-portal) sendet Strg+V als Tastensymbol, also unabhängig vom Tastaturlayout. Die einmalige Erlaubnis wird als Wiederherstellungs-Token gespeichert.
-- **Fallback**: ein virtuelles Keyboard über `/dev/uinput`, falls das Portal fehlt oder abgelehnt wurde. Dafür braucht dein Benutzer Schreibrechte:
+- **Reading**: the `wlr-data-control` protocol (KWin, Hyprland, Sway …) – event driven, no polling, no helper processes.
+- **Pasting**: the **RemoteDesktop portal** (xdg-desktop-portal) sends Ctrl+V as keysyms, so it works with any keyboard layout. The one-time permission is kept as a restore token.
+- **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access:
   ```sh
   echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-open-clipboard-uinput.rules
-  sudo usermod -aG input $USER   # danach neu anmelden
+  sudo usermod -aG input $USER   # then log in again
   ```
-- Ohne Portal-Kürzel kannst du in den KDE-Kurzbefehlen auch einfach Befehle anlegen: `…AppImage toggle` und `…AppImage emoji`.
+- Without the shortcut portal you can add custom shortcuts in KDE that run `…AppImage toggle` and `…AppImage emoji`.
 
-Alternativ ohne Dialog vorab erlauben (Plasma ≥ 6.3):
+Pre-authorize without a dialog (Plasma ≥ 6.3):
 `flatpak permission-set kde-authorized remote-desktop io.github.open_clipboard yes`
 
-Terminals (Konsole) fügen mit Strg+Umschalt+V ein: in ⚙ „Einfüge-Tasten“ umstellen, falls du vor allem dort einfügst.
+Terminals (Konsole) paste with Ctrl+Shift+V: change "Paste keys" in ⚙ if you mostly paste there.
 
-## Befehle
+## Commands
 
 ```
-open-clipboard            startet im Hintergrund (läuft es schon: Verlauf öffnen)
-open-clipboard toggle     Verlauf öffnen/schließen
-open-clipboard emoji      Emoji-Panel öffnen/schließen
-open-clipboard quit       beenden
+open-clipboard            start in the background (if already running: show history)
+open-clipboard toggle     show/hide clipboard history
+open-clipboard emoji      show/hide the emoji panel
+open-clipboard quit       quit
 open-clipboard autostart on|off
 ```
 
-Einstellungen: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipboard\config.json`), Verlauf in `~/.local/share/open-clipboard/`.
+Settings: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipboard\config.json`), history in `~/.local/share/open-clipboard/`.
 
-## Bauen
+## Building
 
 ```sh
-cargo build --release                 # Linux oder Windows nativ
-./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (braucht appimagetool)
-./scripts/build-windows.sh            # dist/open-clipboard.exe per Cross-Compile (mingw-w64)
+cargo build --release                 # Linux or Windows natively
+./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (needs appimagetool)
+./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64)
 cargo test
 ```
