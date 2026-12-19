@@ -24,7 +24,8 @@ const MAX_RESULTS: usize = 400;
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
-const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en", "English")];
+const LANGUAGES: [(&str, &str); 7] =
+    [("auto", "Auto"), ("de", "Deutsch"), ("en", "English"), ("cs", "Čeština"), ("fr", "Français"), ("it", "Italiano"), ("ja", "日本語")];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 /// Rate-limit window choices in minutes (GIPHY and KLIPY allow 100 requests per hour).
 
@@ -475,7 +476,7 @@ impl App {
         let query = if !q.is_empty() { Some(q.to_string()) } else { self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i).cloned()) };
         self.gif_list.clear();
         self.gif_status = Some(t("Wird geladen …", "Loading …").into());
-        Task::perform(gifs::gifs(keys, query, t("de", "en")), move |r| Message::GifList(generation, r))
+        Task::perform(gifs::gifs(keys, query, crate::i18n::code()), move |r| Message::GifList(generation, r))
     }
 
     /// Fetches the previews not in memory yet and forgets those no longer shown.
@@ -743,7 +744,7 @@ impl App {
                 if keys.is_empty() {
                     return Task::none();
                 }
-                let terms = Task::perform(gifs::trending_terms(keys, t("de", "en")), |r| Message::GifTerms(r.unwrap_or_default()));
+                let terms = Task::perform(gifs::trending_terms(keys, crate::i18n::code()), |r| Message::GifTerms(r.unwrap_or_default()));
                 terms.chain(self.gif_fetch())
             }
             Message::GifTerms(v) => {
@@ -1312,7 +1313,7 @@ impl App {
             .align_y(Alignment::Center)
         };
         let mut col = column![
-            text("Panels").size(15),
+            text(t("Panels", "Panels")).size(15),
             checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
             checkbox(c.emoji_enabled).label(t("Emoji-, Kaomoji- und Symbol-Panel", "Emoji, kaomoji and symbol panel")).on_toggle(|v| Message::Set(Setting::EmojiEnabled(v))),
             text(t("Tastenkürzel", "Shortcuts")).size(15),
@@ -1371,7 +1372,7 @@ impl App {
         col = col
             .push(
                 row![
-                    text("API-Key").width(Length::Fixed(130.0)),
+                    text(t("API-Key", "API key")).width(Length::Fixed(130.0)),
                     text_input(if stored { t("Neuer Key ersetzt den alten", "A new key replaces the old one") } else { t("API-Key eingeben", "Enter API key") }, &self.gif_input)
                         .secure(true)
                         .size(12)

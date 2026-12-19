@@ -30,7 +30,7 @@ pub struct Config {
     pub height: f32,
     /// Skin tone index 0 (default yellow) ..= 5.
     pub skin_tone: u8,
-    /// "auto" (system language), "de" or "en".
+    /// "auto" (system language) or a code from i18n::CODES.
     pub language: String,
     /// GIF search provider: "giphy" or "klipy". Its API key is in the system credential store.
     pub gif_provider: String,

@@ -93,7 +93,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 pub type Keys = Vec<(&'static str, String)>;
 
 /// Trending GIFs, or search results for `query`, from the first provider with quota left.
-/// Returns the provider that answered (its attribution must be shown). `lang` is "de" or "en".
+/// Returns the provider that answered (its attribution must be shown). `lang` is a code from i18n::CODES.
 pub async fn gifs(keys: Keys, query: Option<String>, lang: &'static str) -> Result<(&'static str, Vec<Gif>), String> {
     blocking(move || routed(&keys, |provider, key| gifs_from(provider, key, query.as_deref(), lang))).await
 }
@@ -111,7 +111,7 @@ fn gifs_from(provider: &str, key: &str, query: Option<&str>, lang: &str) -> Resu
         let mut req = agent()
             .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
             .query("per_page", "36")
-            .query("locale", if lang == "de" { "de" } else { "us" })
+            .query("locale", klipy_locale(lang).1)
             .query("content_filter", "medium")
             .query("format_filter", "gif");
         if let Some(q) = query {
@@ -129,9 +129,21 @@ fn gifs_from(provider: &str, key: &str, query: Option<&str>, lang: &str) -> Resu
 
 const GIPHY_LIMIT: &str = "20";
 
+/// KLIPY locales: (language_COUNTRY for trending terms, country code for GIF lists).
+fn klipy_locale(lang: &str) -> (&'static str, &'static str) {
+    match lang {
+        "de" => ("de_DE", "de"),
+        "cs" => ("cs_CZ", "cz"),
+        "fr" => ("fr_FR", "fr"),
+        "it" => ("it_IT", "it"),
+        "ja" => ("ja_JP", "jp"),
+        _ => ("en_US", "us"),
+    }
+}
+
 fn terms_from(provider: &str, key: &str, lang: &str) -> Result<Vec<String>, (u16, String)> {
     let (req, field) = if provider == "klipy" {
-        let locale = if lang == "de" { "de_DE" } else { "en_US" };
+        let locale = klipy_locale(lang).0;
         (agent().get(format!("{}/v2/trending_terms", base(provider))).query("key", key).query("locale", locale).query("limit", "4"), "results")
     } else {
         (agent().get(format!("{}/v1/trending/searches", base(provider))).query("api_key", key), "data")

@@ -1,6 +1,6 @@
 # open-clipboard
 
-Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English and German (follows the system language, switchable in settings).
+Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English, German, Czech, French, Italian and Japanese (follows the system language, switchable in settings).
 
 ## Features
 
