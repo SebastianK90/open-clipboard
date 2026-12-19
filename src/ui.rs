@@ -1220,8 +1220,8 @@ impl App {
         // Like Win+V: "…" slides the entry to the left inside its card; the actions appear on the right.
         let plain = matches!(&item.content, Content::Text { .. });
         let action = |icon: Element<'a, Message>, tip: &'a str, msg: Message| -> Element<'a, Message> {
-            let b = button(container(icon).center(Length::Fill)).width(Length::Fixed(ACTION_W)).height(Length::Fill).padding(0).style(button::text).on_press(msg);
-            with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
+            let b = button(container(icon).center(Length::Fill)).width(Length::Fill).height(Length::Fill).padding(0).style(subtle_button).on_press(msg);
+            container(with_tip(b, tip, iced::widget::tooltip::Position::Bottom)).width(Length::Fixed(ACTION_W)).height(Length::Fill).padding(4).into()
         };
         let divider = || container(iced::widget::space::vertical()).width(Length::Fixed(1.0)).height(Length::Fixed(44.0)).style(move |t: &Theme| container::Style {
             background: Some(Background::Color(Color { a: 0.15, ..t.palette().text })),
@@ -1411,7 +1411,7 @@ impl App {
     /// Skin tone picker: one swatch that cycles through the six tones.
     fn tone_button(&self) -> Element<'_, Message> {
         let tone = self.cfg.skin_tone as usize % SKIN_TONES.len();
-        let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(button::text).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
+        let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(subtle_button).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
         with_tip(b, t("Hautton", "Skin tone"), iced::widget::tooltip::Position::Left).into()
     }
 
@@ -1761,7 +1761,7 @@ fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, acce
         .style(move |_: &Theme| container::Style { background: active.then_some(Background::Color(accent)), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() });
     let b = button(column![container(content).height(Length::Fixed(22.0)).center_y(Length::Fixed(22.0)), bar].spacing(5).align_x(Alignment::Center))
         .padding([6, 10])
-        .style(button::text)
+        .style(subtle_button)
         .on_press(msg);
     with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
@@ -1775,12 +1775,12 @@ fn sip_icon(icon: Ico, glyph: char, size: f32) -> Element<'static, Message> {
 }
 
 fn icon_button_sip(icon: Ico, glyph: char, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
-    let b = button(sip_icon(icon, glyph, size)).padding(6).style(button::text).on_press(msg);
+    let b = button(sip_icon(icon, glyph, size)).padding(6).style(subtle_button).on_press(msg);
     with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
 fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
-    let b = button(svg_icon(icon, size)).padding(6).style(button::text).on_press(msg);
+    let b = button(svg_icon(icon, size)).padding(6).style(subtle_button).on_press(msg);
     with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
 }
 
@@ -1843,7 +1843,13 @@ fn with_tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str, pos: i
             ..Default::default()
         }
     });
-    iced::widget::tooltip(content, bubble, pos).gap(6).into()
+    // iced_tiny_skia's Layer::damage only invalidates quad.bounds (+1px) and ignores
+    // quad.shadow, leaving ghost shadows when a tooltip shrinks or disappears. A
+    // transparent wrapper quad covering the shadow overhang ensures the full area is cleared.
+    let padded = container(bubble)
+        .padding(iced::Padding { top: 6.0, right: 7.0, bottom: 9.0, left: 7.0 })
+        .style(|_: &Theme| container::Style { background: Some(Background::Color(Color::TRANSPARENT)), ..Default::default() });
+    iced::widget::tooltip(content, padded, pos).gap(0).into()
 }
 
 fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> {
@@ -1856,7 +1862,7 @@ fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> 
     let accent = |t: &Theme| t.palette().primary;
     // Like Win+.: an X on the right clears the search once there is text.
     let clear = (!value.is_empty()).then(|| {
-        let b = button(svg_icon(ICON_CLOSE, 12.0)).padding(5).style(button::text).on_press(Message::Query(String::new()));
+        let b = button(svg_icon(ICON_CLOSE, 12.0)).padding(5).style(subtle_button).on_press(Message::Query(String::new()));
         with_tip(b, t("Suche löschen", "Clear search"), iced::widget::tooltip::Position::Bottom)
     });
     container(row![svg_icon(ICON_SEARCH, 15.0), input].push(clear).spacing(6).align_y(Alignment::Center))
@@ -1870,6 +1876,17 @@ fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> 
             }
         })
         .into()
+}
+
+/// Subtle rounded hover/press fill for flat icon, tab and card-action buttons (like Windows 11).
+fn subtle_button(t: &Theme, status: button::Status) -> button::Style {
+    let dark = t.palette().background.r < 0.5;
+    let bg = match status {
+        button::Status::Hovered => Some(Background::Color(if dark { Color::from_rgba(1.0, 1.0, 1.0, 0.07) } else { Color::from_rgba(0.0, 0.0, 0.0, 0.055) })),
+        button::Status::Pressed => Some(Background::Color(if dark { Color::from_rgba(1.0, 1.0, 1.0, 0.10) } else { Color::from_rgba(0.0, 0.0, 0.0, 0.09) })),
+        _ => None,
+    };
+    button::Style { background: bg, text_color: t.palette().text, border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() }
 }
 
 /// Light "card" button look of Windows 11 (tiles, t("Alle löschen", "Clear all")).

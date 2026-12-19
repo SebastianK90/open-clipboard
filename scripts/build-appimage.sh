@@ -4,10 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release
 APPDIR=target/AppDir
-rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin"
+rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin" \
+  "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+  "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp target/release/open-clipboard "$APPDIR/usr/bin/"
-cp packaging/io.github.open_clipboard.desktop packaging/io.github.open_clipboard.svg "$APPDIR/"
-cp packaging/io.github.open_clipboard.svg "$APPDIR/.DirIcon"
+cp packaging/io.github.open_clipboard.desktop packaging/io.github.open_clipboard.png "$APPDIR/"
+cp packaging/io.github.open_clipboard.png "$APPDIR/.DirIcon"
+cp packaging/io.github.open_clipboard.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/"
+cp packaging/io.github.open_clipboard.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
 cat > "$APPDIR/AppRun" <<'RUN'
 #!/bin/sh
 exec "$(dirname "$(readlink -f "$0")")/usr/bin/open-clipboard" "$@"
