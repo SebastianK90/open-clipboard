@@ -15,6 +15,7 @@ use std::collections::HashMap;
 
 const SEARCH: Id = Id::new("search");
 const LIST: Id = Id::new("list");
+const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
 const MAX_RESULTS: usize = 400;
 
@@ -88,6 +89,10 @@ pub enum Message {
     CloseIfUnfocused,
     Menu(u64),
     Close,
+    /// Category bar: wheel delta, scrolled (offset, max offset), arrow step.
+    CatWheel(f32),
+    CatScrolled(f32, f32),
+    CatStep(f32),
 }
 
 pub struct App {
@@ -107,6 +112,7 @@ pub struct App {
     status: Option<String>,
     mods: Modifiers,
     menu: Option<u64>,
+    cat_scroll: (f32, f32),
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -134,6 +140,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         status: None,
         mods: Modifiers::default(),
         menu: None,
+        cat_scroll: (0.0, 0.0),
     };
     (app, Task::batch(thumbs))
 }
@@ -477,6 +484,7 @@ impl App {
                 self.group = RECENT;
                 self.menu = None;
                 self.selected = 0;
+                self.cat_scroll = (0.0, 0.0);
                 self.query.clear();
                 operation::focus(SEARCH)
             }
@@ -566,6 +574,12 @@ impl App {
                 Task::none()
             }
             Message::Close => self.close(),
+            Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
+            Message::CatScrolled(x, max) => {
+                self.cat_scroll = (x, max);
+                Task::none()
+            }
+            Message::CatStep(dx) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: dx, y: 0.0 }),
             Message::Drag => self.window.map_or(Task::none(), window::drag),
             Message::Resize => self.window.map_or(Task::none(), |id| window::drag_resize(id, Direction::SouthEast)),
         }
@@ -714,12 +728,7 @@ impl App {
             return container(r).padding([0, 8]).into();
         }
         let kind = kind_of(self.tab);
-        let mut r = row![
-            tab_button(Icon::Svg(ICON_BACK), t("Zurück", "Back"), Message::Tab(Tab::Home), false, accent),
-            tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent),
-        ]
-        .spacing(2)
-        .align_y(Alignment::Center);
+        let mut r = row![tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
         match kind {
             Kind::Emoji => {
                 for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
@@ -734,7 +743,43 @@ impl App {
                 }
             }
         }
-        container(scrollable(r).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))).padding([0, 8]).into()
+        let cats = scrollable(r)
+            .id(CATS)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
+            .on_scroll(|v| Message::CatScrolled(v.absolute_offset().x, (v.content_bounds().width - v.bounds().width).max(0.0)));
+        // Like Win+.: the mouse wheel scrolls the categories sideways.
+        let cats = mouse_area(cats).on_scroll(|d| {
+            Message::CatWheel(match d {
+                iced::mouse::ScrollDelta::Lines { x, y } => (if y != 0.0 { y } else { x }) * 60.0,
+                iced::mouse::ScrollDelta::Pixels { x, y } => if y != 0.0 { y } else { x },
+            })
+        });
+        // Arrows only show up once the bar has been scrolled, as in Windows.
+        let (off, max) = self.cat_scroll;
+        let dark = self.cfg.dark;
+        let arrow = |glyph: char, fallback: &'static str, step: f32, show: bool| -> Element<'_, Message> {
+            if !show {
+                return iced::widget::space::horizontal().width(Length::Shrink).into();
+            }
+            let label: Element<_> = match icon_font() {
+                Some(f) => text(glyph).font(f).size(8).into(),
+                None => text(fallback).size(10).into(),
+            };
+            button(container(label).center_y(Length::Fill)).height(Length::Fixed(36.0)).padding([0, 4]).style(move |t, s| card_button(t, s, dark, false)).on_press(Message::CatStep(step)).into()
+        };
+        let arrows = row![
+            arrow('\u{EDD9}', "◀", -150.0, off > 0.5),
+            iced::widget::space::horizontal(),
+            arrow('\u{EDDA}', "▶", 150.0, off > 0.5 && off < max - 0.5),
+        ]
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+        let bar = row![
+            tab_button(Icon::Svg(ICON_BACK), t("Zurück", "Back"), Message::Tab(Tab::Home), false, accent),
+            iced::widget::stack![cats, arrows].height(Length::Shrink),
+        ]
+        .align_y(Alignment::Center);
+        container(bar).padding([0, 8]).into()
     }
 
     fn clipboard_view(&self) -> Element<'_, Message> {
@@ -877,7 +922,7 @@ impl App {
         let dark = self.cfg.dark;
         let (label, height, tile) = match e.kind {
             Kind::Emoji => (emoji_text(s).size(28), 52.0, false),
-            Kind::Kaomoji => (text(s).size(13), 40.0, true),
+            Kind::Kaomoji => (text(s).size(13), 32.0, true),
             Kind::Symbol => (text(s).size(17), 44.0, true),
         };
         let b = button(container(label).center(Length::Fill))
@@ -1025,42 +1070,71 @@ fn thin() -> scrollable::Direction {
     scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(3))
 }
 
-const ICON_CLOSE: &[u8] = include_bytes!("icons/close.svg");
-const ICON_MORE: &[u8] = include_bytes!("icons/more.svg");
-const ICON_PIN: &[u8] = include_bytes!("icons/pin.svg");
-const ICON_PIN_FILLED: &[u8] = include_bytes!("icons/pin_filled.svg");
-const ICON_TRASH: &[u8] = include_bytes!("icons/trash.svg");
-const ICON_PASTE_TEXT: &[u8] = include_bytes!("icons/paste_text.svg");
-const ICON_BACK: &[u8] = include_bytes!("icons/back.svg");
-const ICON_CLOCK: &[u8] = include_bytes!("icons/clock.svg");
-const ICON_HOME: &[u8] = include_bytes!("icons/home.svg");
-const ICON_SMILEY: &[u8] = include_bytes!("icons/smiley.svg");
-const ICON_CLIPBOARD: &[u8] = include_bytes!("icons/clipboard.svg");
-const ICON_GEAR: &[u8] = include_bytes!("icons/gear.svg");
-const ICON_SEARCH: &[u8] = include_bytes!("icons/search.svg");
-const ICON_CHEVRON: &[u8] = include_bytes!("icons/chevron.svg");
+const ICON_CLOSE: Ico = Ico(include_bytes!("icons/close.svg"), '\u{E8BB}');
+const ICON_MORE: Ico = Ico(include_bytes!("icons/more.svg"), '\u{E712}');
+const ICON_PIN: Ico = Ico(include_bytes!("icons/pin.svg"), '\u{E718}');
+const ICON_PIN_FILLED: Ico = Ico(include_bytes!("icons/pin_filled.svg"), '\u{E840}');
+const ICON_TRASH: Ico = Ico(include_bytes!("icons/trash.svg"), '\u{E74D}');
+const ICON_PASTE_TEXT: Ico = Ico(include_bytes!("icons/paste_text.svg"), '\u{E77F}');
+const ICON_BACK: Ico = Ico(include_bytes!("icons/back.svg"), '\u{E72B}');
+const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{E823}');
+const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{E80F}');
+const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
+const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
+const ICON_GEAR: Ico = Ico(include_bytes!("icons/gear.svg"), '\u{E713}');
+const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
+const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
+
+/// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
+#[derive(Clone, Copy)]
+struct Ico(&'static [u8], char);
 
 enum Icon {
-    Svg(&'static [u8]),
+    Svg(Ico),
     Text(&'static str),
     Emoji(&'static str),
     Label(&'static str),
 }
 
+/// Windows: the system icon font (Segoe Fluent Icons on 11, MDL2 Assets on 10). Elsewhere: SVG.
+#[cfg(windows)]
+fn icon_font() -> Option<iced::Font> {
+    static F: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    let fonts = std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
+    F.get_or_init(|| {
+        if fonts.join("SegoeIcons.ttf").exists() {
+            Some("Segoe Fluent Icons")
+        } else if fonts.join("segmdl2.ttf").exists() {
+            Some("Segoe MDL2 Assets")
+        } else {
+            None
+        }
+    })
+    .map(iced::Font::with_name)
+}
+#[cfg(not(windows))]
+fn icon_font() -> Option<iced::Font> {
+    None
+}
+
 /// Monochrome icon tinted with the theme's text colour.
-fn svg_icon(bytes: &'static [u8], size: f32) -> iced::widget::Svg<'static> {
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
+fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
+    if let Some(font) = icon_font() {
+        return text(icon.1).font(font).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into();
+    }
+    iced::widget::svg(iced::widget::svg::Handle::from_memory(icon.0))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
+        .into()
 }
 
 fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
     let content: Element<_> = match icon {
-        Icon::Svg(b) => svg_icon(b, 20.0).into(),
+        Icon::Svg(b) => svg_icon(b, 20.0),
         Icon::Text(t) => text(t).size(15).into(),
         Icon::Emoji(t) => emoji_text(t).size(17).into(),
-        Icon::Label(t) => text(t).size(13).into(),
+        Icon::Label(t) => text(t).size(14).into(),
     };
     let bar = container(iced::widget::space::horizontal())
         .width(Length::Fixed(16.0))
@@ -1073,7 +1147,7 @@ fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: 
     iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
 }
 
-fn icon_button(icon: &'static [u8], size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
+fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
     let b = button(svg_icon(icon, size)).padding(6).style(button::text).on_press(msg);
     iced::widget::tooltip(b, text(tip).size(12), iced::widget::tooltip::Position::Bottom).into()
 }

@@ -53,8 +53,8 @@ impl Default for Config {
             palette: 0,
             dark: true,
             glass: false,
-            width: 380.0,
-            height: 500.0,
+            width: 360.0,
+            height: 460.0,
             skin_tone: 0,
             language: "auto".into(),
         }
@@ -77,10 +77,18 @@ impl Config {
     pub fn load() -> Self {
         let path = config_dir().join("config.json");
         match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
-                Config::default()
-            }),
+            Ok(b) => {
+                let mut c: Config = serde_json::from_slice(&b).unwrap_or_else(|e| {
+                    eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
+                    Config::default()
+                });
+                // 0.1.0 stored its old default size; move it to the Win+V size.
+                if (c.width, c.height) == (380.0, 500.0) {
+                    let d = Config::default();
+                    (c.width, c.height) = (d.width, d.height);
+                }
+                c
+            }
             Err(_) => {
                 let c = Config::default();
                 c.save();
