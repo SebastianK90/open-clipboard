@@ -16,6 +16,7 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 - Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (tray icon → Settings → "Change", then press the combination).
 - Password managers are respected (KeePass & co. mark secrets; they never enter the history).
 - **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
+- **GIF provider settings** (GIF search itself is not built yet): choose GIPHY or KLIPY and store an API key for each. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`.
 
 Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
 

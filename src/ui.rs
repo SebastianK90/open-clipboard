@@ -1,4 +1,5 @@
 //! The popup: clipboard history ⇄ emoji / kaomoji / symbols, plus settings.
+use crate::secrets::{self, GIF_PROVIDERS};
 use crate::catalog::{self, EMOJI_GROUPS, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
 use crate::clip;
 use crate::config::Config;
@@ -78,6 +79,10 @@ pub enum Message {
     CatWheel(f32),
     CatScrolled(f32, f32),
     CatStep(f32),
+    GifProvider(&'static str),
+    GifKeyInput(usize, String),
+    GifKeySave(usize),
+    GifKeyStatus(usize, Result<bool, String>),
 }
 
 pub struct App {
@@ -102,6 +107,9 @@ pub struct App {
     cat_scroll: (f32, f32),
     /// System light/dark mode and accent colour, read again on every opening.
     look: crate::system::Look,
+    /// Typed but not yet saved API keys, and whether a key is stored, per GIF provider.
+    gif_input: [String; 2],
+    gif_stored: [Option<Result<bool, String>>; 2],
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -119,6 +127,8 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         window: None,
         focused_once: false,
         last_pos: None,
+        gif_input: Default::default(),
+        gif_stored: Default::default(),
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -424,7 +434,8 @@ impl App {
             Message::App(AppEvent::Settings) => {
                 let task = if self.window.is_some() { Task::none() } else { self.open(Panel::Clipboard) };
                 self.tab = Tab::Settings;
-                task
+                let load = (0..GIF_PROVIDERS.len()).map(|i| Task::perform(secrets::has_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r)));
+                task.chain(Task::batch(load))
             }
             Message::App(AppEvent::Clipboard(c)) => {
                 if !self.cfg.clipboard_enabled {
@@ -550,6 +561,23 @@ impl App {
                     }
                 }
                 self.apply_settings();
+                Task::none()
+            }
+            Message::GifProvider(name) => {
+                self.cfg.gif_provider = GIF_PROVIDERS.iter().find(|p| p.1 == name).map_or("giphy", |p| p.0).into();
+                self.cfg.save();
+                Task::none()
+            }
+            Message::GifKeyInput(i, s) => {
+                self.gif_input[i] = s;
+                Task::none()
+            }
+            Message::GifKeySave(i) => {
+                let key = std::mem::take(&mut self.gif_input[i]);
+                Task::perform(secrets::set_key(GIF_PROVIDERS[i].0, key), move |r| Message::GifKeyStatus(i, r))
+            }
+            Message::GifKeyStatus(i, r) => {
+                self.gif_stored[i] = Some(r);
                 Task::none()
             }
             Message::Record(p) => {
@@ -1000,6 +1028,44 @@ impl App {
                 .align_y(Alignment::Center),
             )
 ;
+        col = col.push(text("GIFs").size(15)).push(
+            row![
+                text(t("Anbieter", "Provider")).width(Length::Fixed(130.0)),
+                pick_list(GIF_PROVIDERS.map(|p| p.1), GIF_PROVIDERS.iter().find(|p| p.0 == c.gif_provider).map(|p| p.1), Message::GifProvider),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        for (i, (_, name)) in GIF_PROVIDERS.iter().enumerate() {
+            let state = match &self.gif_stored[i] {
+                Some(Ok(true)) => t("gespeichert", "stored").to_string(),
+                Some(Ok(false)) => t("nicht gesetzt", "not set").to_string(),
+                Some(Err(e)) => e.clone(),
+                None => "…".into(),
+            };
+            col = col.push(
+                row![
+                    text(format!("{name} API-Key")).width(Length::Fixed(130.0)),
+                    text_input(t("Neuer Key (leer = löschen)", "New key (empty = delete)"), &self.gif_input[i])
+                        .secure(true)
+                        .size(12)
+                        .on_input(move |s| Message::GifKeyInput(i, s))
+                        .on_submit(Message::GifKeySave(i)),
+                    button(text(t("Speichern", "Save")).size(12)).on_press(Message::GifKeySave(i)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(text(state).size(11));
+        }
+        col = col.push(
+            text(if cfg!(windows) {
+                t("Keys liegen in der Windows-Anmeldeinformationsverwaltung.", "Keys are kept in Windows Credential Manager.")
+            } else {
+                t("Keys liegen im Schlüsselbund des Systems (KWallet / GNOME Schlüsselbund).", "Keys are kept in the system keyring (KWallet / GNOME Keyring).")
+            })
+            .size(11),
+        );
         if let Some(s) = &self.status {
             col = col.push(text(s.clone()).size(12));
         }
