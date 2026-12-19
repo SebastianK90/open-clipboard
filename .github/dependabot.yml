@@ -8,3 +8,7 @@ updates:
       # One PR for all compatible patch/minor bumps instead of dozens.
       minor-and-patch:
         update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

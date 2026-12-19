@@ -41,14 +41,76 @@ fn read(cb: &mut Clipboard) -> Option<Content> {
 /// Password managers mark secrets so clipboard histories skip them.
 #[cfg(windows)]
 fn excluded() -> bool {
-    use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
-    ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|n| {
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    let fmt = |n: &str| {
         let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
-        unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(w.as_ptr())) != 0 }
-    })
+        unsafe { RegisterClipboardFormatW(w.as_ptr()) }
+    };
+    if ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|n| unsafe { IsClipboardFormatAvailable(fmt(n)) != 0 }) {
+        return true;
+    }
+    // Windows' own Win+V rule: a DWORD 0 here means "keep out of history". Unreadable counts as 0.
+    let hist = fmt("CanIncludeInClipboardHistory");
+    unsafe {
+        if IsClipboardFormatAvailable(hist) == 0 {
+            return false;
+        }
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return true;
+        }
+        let h = GetClipboardData(hist);
+        let p = if h.is_null() { std::ptr::null_mut() } else { GlobalLock(h) };
+        let allowed = !p.is_null() && *(p as *const u32) != 0;
+        if !p.is_null() {
+            GlobalUnlock(h);
+        }
+        CloseClipboard();
+        !allowed
+    }
 }
 
-#[cfg(not(windows))]
+/// X11: KDE's password manager hint, as on Wayland (see clip/wayland.rs).
+#[cfg(target_os = "linux")]
+fn excluded() -> bool {
+    x11_has_target("x-kde-passwordManagerHint").unwrap_or(false)
+}
+
+/// Asks the CLIPBOARD owner for its TARGETS and looks for `name` (1 s timeout).
+#[cfg(target_os = "linux")]
+fn x11_has_target(name: &str) -> Option<bool> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::*;
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen].root;
+    let atom = |n: &str| conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
+    let (clipboard, targets, prop, wanted) = (atom("CLIPBOARD")?, atom("TARGETS")?, atom("OPEN_CLIPBOARD_TARGETS")?, atom(name)?);
+    let win = conn.generate_id().ok()?;
+    conn.create_window(0, win, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &Default::default()).ok()?;
+    conn.convert_selection(win, clipboard, targets, prop, x11rb::CURRENT_TIME).ok()?;
+    conn.flush().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    let found = loop {
+        match conn.poll_for_event().ok()? {
+            Some(Event::SelectionNotify(e)) if e.requestor == win => {
+                if e.property == x11rb::NONE {
+                    break Some(false);
+                }
+                let r = conn.get_property(true, win, prop, AtomEnum::ATOM, 0, 4096).ok()?.reply().ok()?;
+                break Some(r.value32().is_some_and(|mut v| v.any(|a| a == wanted)));
+            }
+            Some(_) => {}
+            None if std::time::Instant::now() > deadline => break None,
+            None => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    };
+    let _ = conn.destroy_window(win);
+    let _ = conn.flush();
+    found
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn excluded() -> bool {
     false
 }
@@ -106,5 +168,39 @@ pub fn start() {
 pub fn set(c: Content) {
     if let Some(tx) = SETTER.get() {
         let _ = tx.send(c);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Needs an X server (e.g. `xvfb-run cargo test`); skipped without DISPLAY.
+    #[test]
+    fn x11_password_hint_is_seen() {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::Event;
+        use x11rb::protocol::xproto::*;
+        use x11rb::wrapper::ConnectionExt as _;
+        if std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let root = conn.setup().roots[screen].root;
+        let atom = |n: &str| conn.intern_atom(false, n.as_bytes()).unwrap().reply().unwrap().atom;
+        let (clipboard, targets, hint) = (atom("CLIPBOARD"), atom("TARGETS"), atom("x-kde-passwordManagerHint"));
+        let win = conn.generate_id().unwrap();
+        conn.create_window(0, win, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &Default::default()).unwrap();
+        conn.set_selection_owner(win, clipboard, x11rb::CURRENT_TIME).unwrap();
+        conn.flush().unwrap();
+        let check = std::thread::spawn(|| super::x11_has_target("x-kde-passwordManagerHint"));
+        loop {
+            if let Event::SelectionRequest(r) = conn.wait_for_event().unwrap() {
+                conn.change_property32(PropMode::REPLACE, r.requestor, r.property, AtomEnum::ATOM, &[targets, hint]).unwrap();
+                let ev = SelectionNotifyEvent { response_type: SELECTION_NOTIFY_EVENT, sequence: 0, time: r.time, requestor: r.requestor, selection: r.selection, target: r.target, property: r.property };
+                conn.send_event(false, r.requestor, EventMask::NO_EVENT, ev).unwrap();
+                conn.flush().unwrap();
+                break;
+            }
+        }
+        assert_eq!(check.join().unwrap(), Some(true));
     }
 }

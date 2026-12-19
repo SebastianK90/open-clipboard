@@ -46,7 +46,7 @@ impl Default for Config {
             hotkey_clipboard: "Super+V".into(),
             hotkey_emoji: "Super+Period".into(),
             max_items: 50,
-            persist_history: true,
+            persist_history: false,
             auto_paste: true,
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
@@ -66,9 +66,12 @@ pub fn config_dir() -> PathBuf {
     d
 }
 
+/// Holds the clipboard history and the portal token, so on Unix only the owner may enter it.
 pub fn data_dir() -> PathBuf {
     let d = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("open-clipboard");
     let _ = std::fs::create_dir_all(&d);
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     d
 }
 

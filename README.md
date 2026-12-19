@@ -4,7 +4,7 @@ Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written i
 
 ## Features
 
-- **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts); delete; "Paste as text" via the `…` menu on each entry.
+- **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts; unpinned entries are kept across restarts only if you enable it in the settings); delete; "Paste as text" via the `…` menu on each entry.
 - **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
 - **Type to search**: one search finds emoji, kaomoji and symbols at once (`heart`, `cat`, `party`, `euro`, `arrow` …).
 - **Recently used** first, **skin tones** (six).
@@ -45,11 +45,13 @@ Wayland lets normal apps neither read other apps' clipboard nor send keystrokes 
 
 - **Reading**: the `ext-data-control` protocol (KWin 6.4+, newer wlroots) or `wlr-data-control` (Hyprland, Sway, older wlroots) – event driven, no polling, no helper processes.
 - **Pasting**: the **RemoteDesktop portal** (xdg-desktop-portal) sends Ctrl+V as keysyms, so it works with any keyboard layout. The one-time permission is kept as a restore token.
-- **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access:
+- **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access to `/dev/uinput` only. Use a dedicated group, **not** `input`: that group can read every keyboard, so any program of yours could log keystrokes.
   ```sh
-  echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-open-clipboard-uinput.rules
-  sudo usermod -aG input $USER   # then log in again
+  sudo groupadd -f uinput
+  echo 'KERNEL=="uinput", GROUP="uinput", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-open-clipboard-uinput.rules
+  sudo usermod -aG uinput $USER   # then log in again
   ```
+  If you added yourself to `input` for an older version of this README and need it for nothing else, undo that with `sudo gpasswd -d $USER input`.
 - Without the shortcut portal you can add custom shortcuts in KDE that run `…AppImage toggle` and `…AppImage emoji`.
 
 Pre-authorize without a dialog (Plasma ≥ 6.3):
