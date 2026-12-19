@@ -1352,7 +1352,7 @@ impl App {
     /// The entry itself: preview left, "…" top right, pin bottom right.
     fn card_panel<'a>(&'a self, item: &'a history::Item) -> Element<'a, Message> {
         let preview: Element<_> = match &item.content {
-            Content::Text { text: t, .. } => text(preview_text(t)).size(13).line_height(1.5).into(),
+            Content::Text { text: t, .. } => preview_rich(t),
             Content::Image { width, height, .. } => match self.thumbs.get(&item.id) {
                 Some(h) => image(h.clone()).height(Length::Fixed(58.0)).into(),
                 None => text(format!("{} {width} × {height}", t("Bild", "Image"))).size(13).into(),
@@ -1707,6 +1707,60 @@ fn emoji_text<'a>(s: &'a str) -> iced::widget::Text<'a> {
         Some(f) => text(s).font(iced::Font::with_name(f)),
         None => text(s),
     }
+}
+
+fn is_emoji_codepoint(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x231A..=0x231B
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+            | 0xFE0F
+            | 0x200D
+            | 0x20E3
+            | 0xE0020..=0xE007F
+    )
+}
+
+fn split_emoji_runs(s: &str) -> Vec<(String, bool)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for ch in s.chars() {
+        let em = is_emoji_codepoint(ch);
+        if let Some((buf, prev)) = runs.last_mut() {
+            if *prev == em {
+                buf.push(ch);
+                continue;
+            }
+        }
+        runs.push((ch.to_string(), em));
+    }
+    runs
+}
+
+/// Renders a clipboard text preview using the colour emoji font for emoji runs so monochrome
+/// fallback fonts (DejaVu Sans, Noto Sans Symbols) do not override older Unicode emojis on Linux.
+fn preview_rich(t: &str) -> Element<'static, Message> {
+    let preview = preview_text(t);
+    let Some(emoji_font) = catalog::get().emoji_font.filter(|_| preview.chars().any(is_emoji_codepoint)) else {
+        return text(preview).size(13).line_height(1.5).into();
+    };
+    let font = iced::Font::with_name(emoji_font);
+    let spans: Vec<iced::widget::text::Span<'static, (), iced::Font>> = split_emoji_runs(&preview)
+        .into_iter()
+        .map(|(s, em)| if em { iced::widget::span(s).font(font) } else { iced::widget::span(s) })
+        .collect();
+    iced::widget::rich_text(spans).size(13).line_height(1.5).into()
 }
 
 fn preview_text(t: &str) -> String {
