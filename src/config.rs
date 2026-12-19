@@ -42,6 +42,9 @@ pub struct Config {
     pub layout: u32,
     /// Where the emoji panel was left, so it opens there again.
     pub picker_pos: PickerPos,
+    /// Whether the first-run system-tray notice has already been shown.
+    #[serde(default)]
+    pub welcomed: bool,
 }
 
 /// Tab, category and scroll position of the emoji panel when it was last shown.
@@ -85,6 +88,7 @@ impl Default for Config {
             gif_rates: Default::default(),
             layout: LAYOUT,
             picker_pos: PickerPos::default(),
+            welcomed: false,
         }
     }
 }
@@ -105,9 +109,11 @@ pub fn data_dir() -> PathBuf {
 }
 
 impl Config {
-    pub fn load() -> Self {
+    /// Loads the config and returns whether the first-run system-tray notice should be shown.
+    pub fn load() -> (Self, bool) {
         let path = config_dir().join("config.json");
-        match std::fs::read(&path) {
+        let mut save = false;
+        let mut c = match std::fs::read(&path) {
             Ok(b) => {
                 let mut c: Config = serde_json::from_slice(&b).unwrap_or_else(|e| {
                     eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
@@ -116,16 +122,24 @@ impl Config {
                 if c.layout < LAYOUT {
                     let d = Config::default();
                     (c.width, c.height, c.layout) = (d.width, d.height, LAYOUT);
-                    c.save();
+                    save = true;
                 }
                 c
             }
             Err(_) => {
-                let c = Config::default();
-                c.save();
-                c
+                save = true;
+                Config::default()
             }
+        };
+        let show_welcome = !c.welcomed;
+        if show_welcome {
+            c.welcomed = true;
+            save = true;
         }
+        if save {
+            c.save();
+        }
+        (c, show_welcome)
     }
 
     pub fn save(&self) {

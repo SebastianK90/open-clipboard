@@ -61,7 +61,7 @@ fn main() {
 }
 
 fn run() {
-    let cfg = config::Config::load();
+    let (cfg, first_run) = config::Config::load();
     i18n::set(&cfg.language);
     gifs::set_rates(&cfg.gif_rates);
     events::init();
@@ -81,7 +81,7 @@ fn run() {
         eprintln!("open-clipboard: shortcut: {e}");
     }
     let boot_cfg = cfg.clone();
-    let result = iced::daemon(move || ui::boot(boot_cfg.clone()), ui::App::update, ui::App::view)
+    let result = iced::daemon(move || ui::boot(boot_cfg.clone(), first_run), ui::App::update, ui::App::view)
         .title(|_: &ui::App, _| "open-clipboard".to_string())
         .subscription(ui::App::subscription)
         .theme(ui::App::theme)
