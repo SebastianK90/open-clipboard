@@ -63,7 +63,7 @@ fn main() {
 fn run() {
     let cfg = config::Config::load();
     i18n::set(&cfg.language);
-    gifs::set_window_minutes(cfg.gif_rate_window_min);
+    gifs::set_rates(&cfg.gif_rates);
     events::init();
     if let Err(e) = ipc::serve() {
         eprintln!("open-clipboard: IPC unavailable: {e}");

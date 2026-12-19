@@ -28,6 +28,7 @@ const LANGUAGES: [(&str, &str); 3] = [("auto", "Auto"), ("de", "Deutsch"), ("en"
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 /// Rate-limit window choices in minutes (GIPHY and KLIPY allow 100 requests per hour).
 const RATE_WINDOWS: [u64; 6] = [15, 30, 60, 120, 240, 1440];
+const RATE_MAXES: [usize; 7] = [10, 25, 50, 100, 200, 500, 1000];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -49,6 +50,7 @@ pub enum Setting {
     PasteKeys(&'static str),
     MaxItems(usize),
     RateWindow(u64),
+    RateMax(usize),
     Language(&'static str),
 }
 
@@ -677,9 +679,14 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
+                    // Both apply to the provider picked in the GIF settings.
                     Setting::RateWindow(v) => {
-                        self.cfg.gif_rate_window_min = v;
-                        gifs::set_window_minutes(v);
+                        self.cfg.gif_rates.entry(GIF_PROVIDERS[self.gif_index()].0.into()).or_default().window_min = v;
+                        gifs::set_rates(&self.cfg.gif_rates);
+                    }
+                    Setting::RateMax(v) => {
+                        self.cfg.gif_rates.entry(GIF_PROVIDERS[self.gif_index()].0.into()).or_default().max = v;
+                        gifs::set_rates(&self.cfg.gif_rates);
                     }
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
@@ -1200,9 +1207,17 @@ impl App {
             .align_y(Alignment::Center)
             .padding(iced::Padding { top: 6.0, right: 18.0, bottom: 6.0, left: 16.0 });
         // Requests used in the rate-limit window, e.g. "GIPHY 3/100 · KLIPY 0/100 (60 min)".
-        let usage = self.gif_usage.iter().map(|(p, n)| format!("{} {n}/{}", GIF_PROVIDERS.iter().find(|g| g.0 == *p).map_or(*p, |g| g.1), gifs::MAX_PER_WINDOW)).collect::<Vec<_>>().join(" · ");
+        let usage = self
+            .gif_usage
+            .iter()
+            .map(|(p, n)| {
+                let r = gifs::rate(&self.cfg.gif_rates, p);
+                format!("{} {n}/{} ({} {})", GIF_PROVIDERS.iter().find(|g| g.0 == *p).map_or(*p, |g| g.1), r.max, r.window_min, t("Min.", "min"))
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
         let head = column![head]
-            .push((!usage.is_empty()).then(|| container(text(format!("{usage} ({} {})", self.cfg.gif_rate_window_min, t("Min.", "min"))).size(10).style(faint)).padding(iced::Padding { top: -4.0, right: 18.0, bottom: 4.0, left: 16.0 })));
+            .push((!usage.is_empty()).then(|| container(text(usage).size(10).style(faint)).padding(iced::Padding { top: -4.0, right: 18.0, bottom: 4.0, left: 16.0 })));
         if let Some(s) = &self.gif_status {
             return column![head, centered(s)].into();
         }
@@ -1358,20 +1373,31 @@ impl App {
             })
             .size(11),
         );
+        // Rate limit of the provider picked above.
+        let rate = gifs::rate(&c.gif_rates, GIF_PROVIDERS[self.gif_index()].0);
         col = col
             .push(
                 row![
+                    text(t("Max. Anfragen", "Max. requests")).width(Length::Fixed(130.0)),
+                    pick_list(&RATE_MAXES[..], RATE_MAXES.iter().find(|m| **m == rate.max), |m| Message::Set(Setting::RateMax(m))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
                     text(t("Zeitfenster", "Time window")).width(Length::Fixed(130.0)),
-                    pick_list(&RATE_WINDOWS[..], RATE_WINDOWS.iter().find(|m| **m == c.gif_rate_window_min), |m| Message::Set(Setting::RateWindow(m))),
+                    pick_list(&RATE_WINDOWS[..], RATE_WINDOWS.iter().find(|m| **m == rate.window_min), |m| Message::Set(Setting::RateWindow(m))),
                     text(t("Min.", "min")).size(12),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             )
             .push(
-                text(t(
-                    "Höchstens 100 Anfragen je Anbieter in diesem Zeitfenster, danach wird zum anderen Anbieter gewechselt. GIPHY und KLIPY erlauben 100 pro Stunde.",
-                    "At most 100 requests per provider in this window, then the other provider is used. GIPHY and KLIPY allow 100 per hour.",
+                text(format!(
+                    "{} {}",
+                    t("Gilt für den gewählten Anbieter. Ist sein Limit erreicht, wird zum anderen gewechselt.", "Applies to the selected provider. Once its limit is reached, the other one is used."),
+                    t("GIPHY und KLIPY erlauben je 100 Anfragen pro Stunde.", "GIPHY and KLIPY each allow 100 requests per hour."),
                 ))
                 .size(11),
             );
