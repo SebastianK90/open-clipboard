@@ -48,7 +48,7 @@ fn base(provider: &str) -> String {
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
-        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20)));
+        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false);
         // Windows: the system TLS (SChannel) and its certificate store keep the exe small.
         // Without PlatformVerifier ureq expects its own roots and every request fails.
         #[cfg(windows)]
@@ -58,12 +58,26 @@ fn agent() -> &'static ureq::Agent {
 }
 
 fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, String> {
-    match req.call() {
-        Ok(mut r) => r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string()),
-        Err(ureq::Error::StatusCode(401 | 403)) => Err(crate::i18n::t("Der Anbieter lehnt den API-Key ab (Einstellungen prüfen).", "The provider rejected the API key (check Settings).").into()),
-        Err(ureq::Error::StatusCode(429)) => Err(crate::i18n::t("Limit des Anbieters erreicht, später nochmal versuchen.", "Provider rate limit reached, try again later.").into()),
-        Err(e) => Err(e.to_string()),
+    let mut r = req.call().map_err(|e| e.to_string())?;
+    let status = r.status().as_u16();
+    let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    if (200..300).contains(&status) {
+        return Ok(body);
     }
+    Err(api_error(status, &body))
+}
+
+/// The provider's own error text (KLIPY answers a bad key with 404 + "The provided API key is invalid.").
+fn api_error(status: u16, body: &[u8]) -> String {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let msg = v["errors"]["message"][0].as_str().or_else(|| v["meta"]["msg"].as_str()).or_else(|| v["message"].as_str());
+    let hint = match status {
+        401 | 403 => crate::i18n::t("API-Key in den Einstellungen prüfen.", "Check the API key in Settings."),
+        404 if msg.is_some_and(|m| m.contains("key")) => crate::i18n::t("API-Key in den Einstellungen prüfen.", "Check the API key in Settings."),
+        429 => crate::i18n::t("Limit des Anbieters erreicht, später nochmal versuchen.", "Provider rate limit reached, try again later."),
+        _ => "",
+    };
+    format!("HTTP {status}: {} {hint}", msg.unwrap_or("")).replace("  ", " ").trim().to_string()
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -75,8 +89,8 @@ pub async fn gifs(provider: &'static str, key: String, query: Option<String>, la
     blocking(move || {
         let path = if query.is_some() { "search" } else { "trending" };
         if provider == "klipy" {
-            // The key is part of the path, so it must not leave [A-Za-z0-9_-].
-            let key: String = key.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+            // The key is part of the path: percent-encode anything but unreserved characters.
+            let key: String = key.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
             let mut req = agent()
                 .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
                 .query("per_page", "36")
@@ -218,6 +232,13 @@ mod tests {
         assert!(g[0].full.ends_with("downsized.gif"));
         assert_eq!(g[1].id, "evil");
         assert!(g[1].full.ends_with("o.gif"));
+    }
+
+    #[test]
+    fn shows_provider_error_text() {
+        let e = super::api_error(404, br#"{"result":false,"errors":{"message":["The provided API key is invalid."]}}"#);
+        assert!(e.starts_with("HTTP 404: The provided API key is invalid."), "{e}");
+        assert_eq!(super::api_error(500, b"oops"), "HTTP 500:");
     }
 
     #[test]
