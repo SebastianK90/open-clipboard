@@ -23,7 +23,13 @@ const MAX_BYTES: usize = 64 << 20;
 type Payload = Arc<Vec<(String, Arc<[u8]>)>>;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static CMD: OnceLock<Mutex<(Sender<Vec<(String, Arc<[u8]>)>>, UnixStream)>> = OnceLock::new();
+enum Cmd {
+    Offer(Vec<(String, Arc<[u8]>)>),
+    /// Read the current selection as text (for Ctrl+V into our own text fields).
+    ReadText(tokio::sync::oneshot::Sender<Option<String>>),
+}
+
+static CMD: OnceLock<Mutex<(Sender<Cmd>, UnixStream)>> = OnceLock::new();
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
@@ -45,11 +51,23 @@ pub fn set(c: Content) {
 
 /// Offers raw (mime type, bytes) pairs, e.g. a GIF as file and as image.
 pub fn set_payload(c: Vec<(String, Arc<[u8]>)>) {
+    send(Cmd::Offer(c));
+}
+
+fn send(c: Cmd) {
     if let Some(m) = CMD.get() {
         let mut g = m.lock().unwrap();
         let _ = g.0.send(c);
         let _ = g.1.write_all(&[1]);
     }
+}
+
+/// The clipboard as text. iced's own Wayland clipboard is off (it crashes KWin), so
+/// Ctrl+V in our text fields goes through here.
+pub async fn get_text() -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    send(Cmd::ReadText(tx));
+    rx.await.ok().flatten()
 }
 
 macro_rules! backend {
@@ -72,6 +90,8 @@ struct State {
     source: Option<Source>,
     own_pending: bool,
     restore_empty: bool,
+    /// Text type of the current selection, also for password-manager entries (read only on Ctrl+V).
+    text_mime: Option<&'static str>,
 }
 
 pub fn start(restore_empty: bool) -> Result<(), String> {
@@ -86,7 +106,7 @@ pub fn start(restore_empty: bool) -> Result<(), String> {
     let (tx, rx) = channel();
     let _ = CMD.set(Mutex::new((tx, wake_w)));
     ACTIVE.store(true, Ordering::Relaxed);
-    let state = State { manager, device, qh, mimes: HashMap::new(), current: None, source: None, own_pending: false, restore_empty };
+    let state = State { manager, device, qh, mimes: HashMap::new(), current: None, source: None, own_pending: false, restore_empty, text_mime: None };
     std::thread::Builder::new()
         .name("wl-clipboard".into())
         .spawn(move || {
@@ -99,7 +119,7 @@ pub fn start(restore_empty: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: UnixStream, rx: Receiver<Vec<(String, Arc<[u8]>)>>) -> Result<(), String> {
+fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: UnixStream, rx: Receiver<Cmd>) -> Result<(), String> {
     loop {
         queue.dispatch_pending(&mut st).map_err(|e| e.to_string())?;
         conn.flush().map_err(|e| e.to_string())?;
@@ -120,7 +140,16 @@ fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: 
         let mut buf = [0u8; 64];
         while wake.read(&mut buf).map(|n| n > 0).unwrap_or(false) {}
         while let Ok(c) = rx.try_recv() {
-            st.offer_selection(c);
+            match c {
+                Cmd::Offer(p) => st.offer_selection(p),
+                Cmd::ReadText(tx) => {
+                    let fd = st.current.as_ref().zip(st.text_mime).and_then(|(o, m)| receive(o, m));
+                    // Read on another thread: if the selection is our own, this loop serves it.
+                    std::thread::spawn(move || {
+                        let _ = tx.send(fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok()));
+                    });
+                }
+            }
         }
     }
 }
@@ -143,6 +172,7 @@ impl State {
         if let Some(old) = self.current.take() {
             old.destroy();
         }
+        self.text_mime = None;
         let Some(offer) = offer else {
             if self.restore_empty {
                 events::send(AppEvent::ClipboardCleared);
@@ -152,6 +182,7 @@ impl State {
         let mimes = self.mimes.remove(&offer.id()).unwrap_or_default();
         let own = std::mem::take(&mut self.own_pending);
         let skip = own || mimes.iter().any(|m| m == "x-kde-passwordManagerHint");
+        self.text_mime = TEXT_MIMES.iter().copied().find(|m| mimes.iter().any(|x| x == m));
         if !skip {
             let text = TEXT_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m));
             let image = IMAGE_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m));

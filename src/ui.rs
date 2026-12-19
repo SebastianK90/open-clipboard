@@ -94,6 +94,7 @@ pub enum Message {
     GifPick(usize),
     GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
     Tick,
+    Pasted(Option<String>),
 }
 
 pub struct App {
@@ -743,6 +744,16 @@ impl App {
                 }
             },
             Message::Tick => Task::none(),
+            Message::Pasted(Some(text)) => {
+                let text = text.trim_end_matches(['\r', '\n']);
+                if self.tab == Tab::Settings {
+                    self.gif_input.push_str(text.trim());
+                    return Task::none();
+                }
+                let q = format!("{}{text}", self.query);
+                self.update(Message::Query(q)).chain(operation::move_cursor_to_end(SEARCH))
+            }
+            Message::Pasted(None) => Task::none(),
             Message::Record(p) => {
                 self.recording = Some(p);
                 self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
@@ -803,6 +814,8 @@ impl App {
             return Task::none();
         }
         match key {
+            // shortcut: pastes at the end of the field (iced can't tell us the cursor), fine for keys and searches.
+            Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("v") && clip::own_paste() => Task::perform(clip::get_text(), Message::Pasted),
             Key::Named(Named::Escape) => self.close(),
             Key::Named(Named::ArrowDown) => self.move_selection(2),
             Key::Named(Named::ArrowUp) => self.move_selection(-2),

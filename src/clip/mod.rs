@@ -54,6 +54,23 @@ pub fn set(content: &Content, plain: bool) {
     generic::set(c);
 }
 
+/// Whether Ctrl+V into our own text fields must go through us: iced's Wayland
+/// clipboard is off (it crashes KWin), elsewhere iced pastes itself.
+pub fn own_paste() -> bool {
+    #[cfg(target_os = "linux")]
+    return wayland::active();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// The clipboard as text (Wayland only, see `own_paste`).
+pub async fn get_text() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return wayland::get_text().await;
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// Puts a GIF file on the clipboard the way file managers and chat apps take it.
 pub fn set_gif(path: &std::path::Path, gif: Arc<[u8]>) {
     #[cfg(target_os = "linux")]
