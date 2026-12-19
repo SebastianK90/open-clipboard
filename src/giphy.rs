@@ -45,9 +45,10 @@ fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
         let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20)));
-        // Windows: the system TLS (SChannel) keeps the exe small.
+        // Windows: the system TLS (SChannel) and its certificate store keep the exe small.
+        // Without PlatformVerifier ureq expects its own roots and every request fails.
         #[cfg(windows)]
-        let c = c.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build());
+        let c = c.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
         c.build().into()
     })
 }
