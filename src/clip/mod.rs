@@ -54,6 +54,33 @@ pub fn set(content: &Content, plain: bool) {
     generic::set(c);
 }
 
+/// Puts a GIF file on the clipboard the way file managers and chat apps take it.
+pub fn set_gif(path: &std::path::Path, gif: Arc<[u8]>) {
+    #[cfg(target_os = "linux")]
+    if wayland::active() {
+        let uri: Arc<[u8]> = Arc::from(format!("{}\r\n", file_uri(path)).into_bytes());
+        let gnome: Arc<[u8]> = Arc::from(format!("copy\n{}", file_uri(path)).into_bytes());
+        wayland::set_payload(vec![("text/uri-list".into(), uri), ("x-special/gnome-copied-files".into(), gnome), ("image/gif".into(), gif)]);
+        return;
+    }
+    let _ = gif;
+    generic::put(generic::Put::Files(vec![path.to_path_buf()]));
+}
+
+#[cfg(target_os = "linux")]
+fn file_uri(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut s = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
 /// RGBA pixels -> PNG content (fast compression; PNG keeps RAM and disk usage small).
 pub fn rgba_to_content(width: u32, height: u32, rgba: &[u8]) -> Option<Content> {
     use image::ImageEncoder;
@@ -74,4 +101,12 @@ pub fn encoded_to_content(bytes: &[u8], is_png: bool) -> Option<Content> {
     }
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     rgba_to_content(img.width(), img.height(), img.as_raw())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn file_uri_escapes() {
+        assert_eq!(super::file_uri(std::path::Path::new("/home/a b/ä.gif")), "file:///home/a%20b/%C3%A4.gif");
+    }
 }

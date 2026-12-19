@@ -2,6 +2,7 @@
 use crate::secrets::{self, GIF_PROVIDERS};
 use crate::catalog::{self, EMOJI_GROUPS, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
 use crate::clip;
+use crate::giphy::{self, Anim, Gif};
 use crate::config::Config;
 use crate::events::{self, AppEvent, Panel};
 use crate::history::{self, Content, History};
@@ -31,6 +32,7 @@ pub enum Tab {
     Home,
     Clipboard,
     Emoji,
+    Gif,
     Kaomoji,
     Symbols,
     Settings,
@@ -84,6 +86,14 @@ pub enum Message {
     GifKeySave,
     GifKeyDelete,
     GifKeyStatus(usize, Result<bool, String>),
+    GifKey(Result<Option<String>, String>),
+    GifTerms(Vec<String>),
+    GifList(u64, Result<Vec<Gif>, String>),
+    GifAnim(String, Anim),
+    GifSearch(u64),
+    GifPick(usize),
+    GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
+    Tick,
 }
 
 pub struct App {
@@ -111,10 +121,24 @@ pub struct App {
     /// Typed but not yet saved API keys, and whether a key is stored, per GIF provider.
     gif_input: String,
     gif_stored: [Option<Result<bool, String>>; 2],
+    /// GIPHY key from the credential store (None until loaded), trending terms, shown GIFs.
+    gif_key: Option<Result<Option<String>, String>>,
+    gif_terms: Vec<String>,
+    gif_list: Vec<Gif>,
+    gif_status: Option<String>,
+    gif_anims: HashMap<String, Anim>,
+    gif_recent: Vec<Gif>,
+    /// Bumped on every request, so late answers to old searches are dropped.
+    gif_gen: u64,
+    gif_start: std::time::Instant,
 }
 
 fn recent_path() -> std::path::PathBuf {
     crate::config::data_dir().join("recent.json")
+}
+
+fn recent_gifs_path() -> std::path::PathBuf {
+    crate::config::data_dir().join("recent_gifs.json")
 }
 
 pub fn boot(cfg: Config) -> (App, Task<Message>) {
@@ -130,6 +154,14 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         last_pos: None,
         gif_input: Default::default(),
         gif_stored: Default::default(),
+        gif_key: None,
+        gif_terms: Vec::new(),
+        gif_list: Vec::new(),
+        gif_status: None,
+        gif_anims: HashMap::new(),
+        gif_recent: std::fs::read(recent_gifs_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+        gif_gen: 0,
+        gif_start: std::time::Instant::now(),
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -360,6 +392,12 @@ impl App {
         }
         let text = std::mem::take(&mut self.pending);
         clip::set(&Content::Text { text, html: None }, false);
+        self.paste_and_reopen()
+    }
+
+    /// Hides the panel, pastes what is on the clipboard now, puts the previous clipboard back
+    /// and shows the panel again.
+    fn paste_and_reopen(&mut self) -> Task<Message> {
         let close = self.close();
         if !self.cfg.auto_paste {
             return close;
@@ -383,6 +421,46 @@ impl App {
         .then(|pasted| if pasted { Task::done(Message::Reopen) } else { Task::none() }))
     }
 
+    /// Opening the GIF tab: load the key first, then trending terms and GIFs.
+    fn gif_open(&mut self) -> Task<Message> {
+        match &self.gif_key {
+            None => Task::perform(secrets::get_key("giphy"), Message::GifKey),
+            Some(Ok(Some(_))) => self.gif_fetch(),
+            Some(_) => Task::none(),
+        }
+    }
+
+    /// Loads what the GIF tab shows now: search results, a trending term, "Trending" or recents.
+    fn gif_fetch(&mut self) -> Task<Message> {
+        self.gif_gen += 1;
+        self.selected = 0;
+        let generation = self.gif_gen;
+        let Some(Ok(Some(key))) = self.gif_key.clone() else { return Task::none() };
+        let q = self.query.trim();
+        if q.is_empty() && self.group == RECENT {
+            self.gif_list = self.gif_recent.clone();
+            self.gif_status = self.gif_list.is_empty().then(|| t("Noch keine GIFs verwendet.", "No GIFs used yet.").into());
+            return self.gif_load_anims();
+        }
+        let query = if !q.is_empty() { Some(q.to_string()) } else { self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i).cloned()) };
+        self.gif_list.clear();
+        self.gif_status = Some(t("Wird geladen …", "Loading …").into());
+        Task::perform(giphy::gifs(key, query, t("de", "en")), move |r| Message::GifList(generation, r))
+    }
+
+    /// Fetches the previews not in memory yet and forgets those no longer shown.
+    fn gif_load_anims(&mut self) -> Task<Message> {
+        let list = &self.gif_list;
+        self.gif_anims.retain(|id, _| list.iter().any(|g| &g.id == id));
+        Task::batch(self.gif_list.iter().filter(|g| !self.gif_anims.contains_key(&g.id)).map(|g| {
+            let id = g.id.clone();
+            Task::future(giphy::anim(g.preview.clone())).then(move |r| match r {
+                Ok(a) => Task::done(Message::GifAnim(id.clone(), a)),
+                Err(_) => Task::none(),
+            })
+        }))
+    }
+
     fn apply_settings(&mut self) {
         self.cfg.save();
         self.status = hotkey::apply(&self.cfg).err();
@@ -394,12 +472,18 @@ impl App {
         let len = match self.tab {
             Tab::Clipboard => history_view_items(self).len(),
             Tab::Settings => return Task::none(),
+            Tab::Gif => self.gif_list.len(),
             _ => entries(self).len(),
         };
         if len == 0 {
             return Task::none();
         }
-        let step = if self.tab == Tab::Clipboard || delta.abs() == 1 { delta.signum() } else { delta.signum() * cols(kind_of(self.tab), self.cfg.width) as isize };
+        let step = match self.tab {
+            Tab::Clipboard => delta.signum(),
+            _ if delta.abs() == 1 => delta.signum(),
+            Tab::Gif => delta.signum() * 3,
+            _ => delta.signum() * cols(kind_of(self.tab), self.cfg.width) as isize,
+        };
         self.selected = (self.selected as isize + step).clamp(0, len as isize - 1) as usize;
         operation::snap_to(LIST, scrollable::RelativeOffset { x: 0.0, y: self.selected as f32 / (len.max(2) - 1) as f32 })
     }
@@ -411,6 +495,7 @@ impl App {
                 id.map_or(Task::none(), |id| self.pick(id, shift))
             }
             Tab::Settings => Task::none(),
+            Tab::Gif => self.update(Message::GifPick(self.selected)),
             _ => {
                 let tone = self.cfg.skin_tone;
                 match entries(self).get(self.selected).map(|e| e.with_tone(tone)) {
@@ -499,7 +584,13 @@ impl App {
             Message::Query(q) => {
                 self.query = q;
                 self.selected = 0;
-                Task::none()
+                if self.tab != Tab::Gif {
+                    return Task::none();
+                }
+                // Search once typing pauses.
+                self.gif_gen += 1;
+                let generation = self.gif_gen;
+                Task::future(tokio::time::sleep(std::time::Duration::from_millis(400))).map(move |_| Message::GifSearch(generation))
             }
             Message::Tab(t) => {
                 self.tab = t;
@@ -508,12 +599,18 @@ impl App {
                 self.selected = 0;
                 self.cat_scroll = (0.0, 0.0);
                 self.query.clear();
+                if t == Tab::Gif {
+                    // Like Win+.: GIFs open on "Trending".
+                    self.group = 0;
+                    return operation::focus(SEARCH).chain(self.gif_open());
+                }
                 operation::focus(SEARCH)
             }
             Message::Group(g) => {
                 self.group = g;
                 self.selected = 0;
-                operation::snap_to(LIST, scrollable::RelativeOffset::START)
+                let fetch = if self.tab == Tab::Gif { self.gif_fetch() } else { Task::none() };
+                operation::snap_to(LIST, scrollable::RelativeOffset::START).chain(fetch)
             }
             Message::Pick(id, plain) => self.pick(id, plain),
             Message::Pin(id) => {
@@ -590,8 +687,59 @@ impl App {
             }
             Message::GifKeyStatus(i, r) => {
                 self.gif_stored[i] = Some(r);
+                // Load the key again next time the GIF tab opens.
+                self.gif_key = None;
                 Task::none()
             }
+            Message::GifKey(k) => {
+                let key = k.as_ref().ok().cloned().flatten();
+                self.gif_key = Some(k);
+                let Some(key) = key else { return Task::none() };
+                let terms = Task::perform(giphy::trending_terms(key), |r| Message::GifTerms(r.unwrap_or_default()));
+                terms.chain(self.gif_fetch())
+            }
+            Message::GifTerms(v) => {
+                self.gif_terms = v;
+                Task::none()
+            }
+            Message::GifSearch(generation) if generation == self.gif_gen => self.gif_fetch(),
+            Message::GifSearch(_) => Task::none(),
+            Message::GifList(generation, r) if generation == self.gif_gen => {
+                match r {
+                    Ok(list) => {
+                        self.gif_status = list.is_empty().then(|| t("Keine Treffer.", "No results.").into());
+                        self.gif_list = list;
+                    }
+                    Err(e) => self.gif_status = Some(e),
+                }
+                self.gif_load_anims()
+            }
+            Message::GifList(..) => Task::none(),
+            Message::GifAnim(id, a) => {
+                self.gif_anims.insert(id, a);
+                Task::none()
+            }
+            Message::GifPick(i) => {
+                let Some(g) = self.gif_list.get(i).cloned() else { return Task::none() };
+                self.gif_recent.retain(|r| r.id != g.id);
+                self.gif_recent.insert(0, g.clone());
+                self.gif_recent.truncate(MAX_RECENT);
+                let _ = std::fs::write(recent_gifs_path(), serde_json::to_vec(&self.gif_recent).unwrap_or_default());
+                self.gif_status = Some(t("GIF wird geladen …", "Loading GIF …").into());
+                Task::perform(giphy::download(g), Message::GifReady)
+            }
+            Message::GifReady(r) => match r {
+                Ok((path, bytes)) => {
+                    self.gif_status = None;
+                    clip::set_gif(&path, bytes);
+                    self.paste_and_reopen()
+                }
+                Err(e) => {
+                    self.gif_status = Some(e);
+                    Task::none()
+                }
+            },
+            Message::Tick => Task::none(),
             Message::Record(p) => {
                 self.recording = Some(p);
                 self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
@@ -666,7 +814,7 @@ impl App {
                 Task::none()
             }
             Key::Named(Named::Tab) if !captured => {
-                let order = [Tab::Home, Tab::Emoji, Tab::Kaomoji, Tab::Symbols, Tab::Clipboard];
+                let order = [Tab::Home, Tab::Emoji, Tab::Gif, Tab::Kaomoji, Tab::Symbols, Tab::Clipboard];
                 let i = order.iter().position(|t| *t == self.tab).unwrap_or(0);
                 let n = if mods.shift() { i + order.len() - 1 } else { i + 1 } % order.len();
                 self.update(Message::Tab(order[n % order.len()]))
@@ -688,7 +836,10 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        // Redraws for the GIF animations, only while they are on screen.
+        let animate = self.window.is_some() && self.tab == Tab::Gif && !self.gif_anims.is_empty();
         Subscription::batch([
+            if animate { iced::time::every(std::time::Duration::from_millis(50)).map(|_| Message::Tick) } else { Subscription::none() },
             events::subscription().map(Message::App),
             window::events().map(|(id, e)| Message::Window(id, e)),
             iced::event::listen_with(|ev, status, _| match ev {
@@ -725,9 +876,11 @@ impl App {
         .align_y(Alignment::Center)
         .padding(iced::Padding { top: 8.0, right: 8.0, bottom: 4.0, left: 15.0 });
         let mut col = column![mouse_area(title).on_press(Message::Drag), self.tab_row()].spacing(2);
-        if matches!(self.tab, Tab::Home | Tab::Emoji) || (self.tab == Tab::Clipboard && !self.query.is_empty()) {
+        let gif_ready = matches!(self.gif_key, Some(Ok(Some(_))));
+        if matches!(self.tab, Tab::Home | Tab::Emoji) || (self.tab == Tab::Gif && gif_ready) || (self.tab == Tab::Clipboard && !self.query.is_empty()) {
             let placeholder = match self.tab {
                 Tab::Emoji => t("Emojis suchen", "Search emoji"),
+                Tab::Gif => t("GIPHY-GIFs durchsuchen", "Search GIPHY GIFs"),
                 Tab::Clipboard => t("Verlauf durchsuchen", "Search history"),
                 _ => t("Suche", "Search"),
             };
@@ -736,6 +889,7 @@ impl App {
         col = col.push(match self.tab {
             Tab::Clipboard => self.clipboard_view(),
             Tab::Settings => self.settings_view(),
+            Tab::Gif => self.gif_view(),
             _ => self.picker_view(),
         });
         let grip = container(mouse_area(text("◢").size(8).style(|t: &Theme| text::Style { color: Some(Color { a: 0.25, ..t.palette().text }) })).on_press(Message::Resize))
@@ -758,12 +912,13 @@ impl App {
     /// becomes "← 🕒 categories" like Win+.
     fn tab_row(&self) -> Element<'_, Message> {
         let accent = self.look.accent;
-        let picker = matches!(self.tab, Tab::Emoji | Tab::Kaomoji | Tab::Symbols);
+        let picker = matches!(self.tab, Tab::Emoji | Tab::Gif | Tab::Kaomoji | Tab::Symbols);
         if !picker || !self.query.is_empty() {
             let mut r = row![].spacing(1).align_y(Alignment::Center);
             for (icon, tip, tab, on) in [
                 (Icon::Svg(ICON_HOME), t("Start", "Home"), Tab::Home, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_SMILEY), "Emoji", Tab::Emoji, self.cfg.emoji_enabled),
+                (Icon::Boxed("GIF"), "GIF", Tab::Gif, self.cfg.emoji_enabled),
                 (Icon::Text(";-)", '\u{ED59}'), "Kaomoji", Tab::Kaomoji, self.cfg.emoji_enabled),
                 (Icon::Text("Ω", '\u{F6BA}'), t("Symbole", "Symbols"), Tab::Symbols, self.cfg.emoji_enabled),
                 (Icon::Svg(ICON_CLIPBOARD), t("Zwischenablage", "Clipboard"), Tab::Clipboard, self.cfg.clipboard_enabled),
@@ -777,6 +932,12 @@ impl App {
         let kind = kind_of(self.tab);
         let mut r = row![tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
         match kind {
+            _ if self.tab == Tab::Gif => {
+                r = r.push(tab_button(Icon::Label("↗"), t("Populär", "Trending"), Message::Group(0), self.group == 0, accent));
+                for (i, term) in self.gif_terms.iter().enumerate() {
+                    r = r.push(tab_button(Icon::Label(term), term, Message::Group(i + 1), self.group == i + 1, accent));
+                }
+            }
             Kind::Emoji => {
                 for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
                     r = r.push(tab_button(Icon::Emoji(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
@@ -869,7 +1030,7 @@ impl App {
         let side: Element<_> = if self.menu == Some(item.id) {
             let plain = matches!(&item.content, Content::Text { .. });
             row![
-                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügen", "Paste as text"), Message::Pick(item.id, true))),
+                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügeneration", "Paste as text"), Message::Pick(item.id, true))),
                 icon_button(ICON_TRASH, 18.0, t("Löschen", "Delete"), Message::Delete(item.id)),
                 icon_button(ICON_MORE, 16.0, t("Schließen", "Close"), Message::Menu(item.id)),
             ]
@@ -945,7 +1106,7 @@ impl App {
                     row![
                         emoji_text(&self.pending).size(18).width(Length::Fill),
                         button(text(t("Verwerfen", "Discard")).size(12)).style(button::text).on_press(Message::ClearPending),
-                        button(text(t("Einfügen", "Paste")).size(12)).on_press(Message::InsertPending),
+                        button(text(t("Einfügeneration", "Paste")).size(12)).on_press(Message::InsertPending),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -954,6 +1115,65 @@ impl App {
             );
         }
         col.into()
+    }
+
+    /// GIF tab like Win+.: title, "Powered by GIPHY", three columns of animated previews.
+    fn gif_view(&self) -> Element<'_, Message> {
+        if !self.cfg.emoji_enabled {
+            return centered(t("Das Emoji-Panel ist ausgeschaltet (Tray → Einstellungen).", "The emoji panel is turned off (tray → Settings)."));
+        }
+        match &self.gif_key {
+            None => return centered("…"),
+            Some(Err(e)) => return centered(e),
+            Some(Ok(None)) => {
+                return container(
+                    column![
+                        text(t("Für GIFs wird ein eigener GIPHY-API-Key gebraucht.", "GIFs need your own GIPHY API key.")).size(13).center(),
+                        button(text(t("Einstellungen öffnen", "Open settings")).size(12)).on_press(Message::App(AppEvent::Settings)),
+                    ]
+                    .spacing(10)
+                    .align_x(Alignment::Center),
+                )
+                .center(Length::Fill)
+                .padding(16)
+                .into();
+            }
+            Some(Ok(Some(_))) => {}
+        }
+        let title = if !self.query.trim().is_empty() {
+            self.query.trim()
+        } else if self.group == RECENT {
+            t("Zuletzt verwendet", "Recently used")
+        } else {
+            self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i)).map_or(t("Populär", "Trending"), |s| s.as_str())
+        };
+        let faint = |th: &Theme| text::Style { color: Some(Color { a: 0.7, ..th.palette().text }) };
+        let head = row![text(title).size(14), iced::widget::space::horizontal(), text(t("Unterstützt von GIPHY", "Powered by GIPHY")).size(11).style(faint)]
+            .align_y(Alignment::Center)
+            .padding(iced::Padding { top: 6.0, right: 18.0, bottom: 6.0, left: 16.0 });
+        if let Some(s) = &self.gif_status {
+            return column![head, centered(s)].into();
+        }
+        // Masonry: each GIF goes into the currently shortest column.
+        let gap = 6.0;
+        let col_w = ((self.cfg.width - 34.0 - 2.0 * gap) / 3.0).max(40.0);
+        let dark = self.look.dark;
+        let ms = self.gif_start.elapsed().as_millis();
+        let mut cols: [Vec<Element<'_, Message>>; 3] = Default::default();
+        let mut heights = [0.0f32; 3];
+        for (i, g) in self.gif_list.iter().enumerate() {
+            let c = (0..3).min_by(|a, b| heights[*a].total_cmp(&heights[*b])).unwrap_or(0);
+            let h = col_w * g.height as f32 / g.width as f32;
+            heights[c] += h + gap;
+            let content: Element<_> = match self.gif_anims.get(&g.id) {
+                Some(a) => image(a.frame(ms).clone()).width(Length::Fill).height(Length::Fixed(h)).content_fit(iced::ContentFit::Cover).into(),
+                None => iced::widget::space::horizontal().height(Length::Fixed(h)).into(),
+            };
+            let selected = i == self.selected;
+            cols[c].push(button(content).padding(if selected { 2 } else { 0 }).width(Length::Fill).style(move |th, st| card_button(th, st, dark, selected)).on_press(Message::GifPick(i)).into());
+        }
+        let grid = row(cols.into_iter().map(|c| column(c).spacing(gap).width(Length::Fill).into())).spacing(gap).padding(iced::Padding { top: 0.0, right: 18.0, bottom: 8.0, left: 16.0 });
+        column![head, scrollable(grid).id(LIST).direction(thin()).height(Length::Fill)].into()
     }
 
     /// Skin tone picker: one swatch that cycles through the six tones.
@@ -1020,8 +1240,8 @@ impl App {
             );
         }
         col = col
-            .push(text(t("Einfügen", "Paste")).size(15))
-            .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügen", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
+            .push(text(t("Einfügeneration", "Paste")).size(15))
+            .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügeneration", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
             .push(row![text(t("Einfüge-Tasten", "Paste keys")).width(Length::Fixed(130.0)), pick_list(&PASTE_KEYS[..], PASTE_KEYS.iter().find(|k| **k == c.paste_keys), |k| Message::Set(Setting::PasteKeys(k)))].spacing(8).align_y(Alignment::Center));
         if wayland {
             col = col.push(button(text(t("Einfüge-Berechtigung neu anfragen", "Ask for paste permission again")).size(12)).on_press(Message::RequestPastePermission));
@@ -1168,11 +1388,13 @@ const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
 #[cfg_attr(windows, allow(dead_code))]
 struct Ico(&'static [u8], char);
 
-enum Icon {
+enum Icon<'a> {
     Svg(Ico),
     Text(&'static str, char),
     Emoji(&'static str),
-    Label(&'static str),
+    Label(&'a str),
+    /// Text in a rounded frame, like the GIF tab of Win+.
+    Boxed(&'static str),
 }
 
 /// Windows: the system icon font (Segoe Fluent Icons on 11, MDL2 Assets on 10). Elsewhere: SVG.
@@ -1211,7 +1433,7 @@ fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
         .into()
 }
 
-fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
+fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
     let content: Element<_> = match icon {
         Icon::Svg(b) => svg_icon(b, 20.0),
         Icon::Text(t, glyph) => match icon_font() {
@@ -1220,6 +1442,10 @@ fn tab_button<'a>(icon: Icon, tip: &'a str, msg: Message, active: bool, accent: 
         },
         Icon::Emoji(t) => emoji_text(t).size(17).into(),
         Icon::Label(t) => text(t).size(14).into(),
+        Icon::Boxed(t) => container(text(t).size(9).font(iced::Font { weight: iced::font::Weight::Bold, ..Default::default() }))
+            .padding([0, 3])
+            .style(|th: &Theme| container::Style { border: Border { color: th.palette().text, width: 1.2, radius: 3.0.into() }, ..Default::default() })
+            .into(),
     };
     let bar = container(iced::widget::space::horizontal())
         .width(Length::Fixed(16.0))

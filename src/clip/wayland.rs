@@ -23,13 +23,28 @@ const MAX_BYTES: usize = 64 << 20;
 type Payload = Arc<Vec<(String, Arc<[u8]>)>>;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static CMD: OnceLock<Mutex<(Sender<Content>, UnixStream)>> = OnceLock::new();
+static CMD: OnceLock<Mutex<(Sender<Vec<(String, Arc<[u8]>)>>, UnixStream)>> = OnceLock::new();
 
 pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
 pub fn set(c: Content) {
+    set_payload(match c {
+        Content::Text { text, html } => {
+            let t: Arc<[u8]> = Arc::from(text.into_bytes());
+            let mut v: Vec<_> = TEXT_MIMES.iter().map(|m| (m.to_string(), t.clone())).collect();
+            if let Some(h) = html {
+                v.push(("text/html".into(), Arc::from(h.into_bytes())));
+            }
+            v
+        }
+        Content::Image { png, .. } => vec![("image/png".into(), png)],
+    })
+}
+
+/// Offers raw (mime type, bytes) pairs, e.g. a GIF as file and as image.
+pub fn set_payload(c: Vec<(String, Arc<[u8]>)>) {
     if let Some(m) = CMD.get() {
         let mut g = m.lock().unwrap();
         let _ = g.0.send(c);
@@ -84,7 +99,7 @@ pub fn start(restore_empty: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: UnixStream, rx: Receiver<Content>) -> Result<(), String> {
+fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: UnixStream, rx: Receiver<Vec<(String, Arc<[u8]>)>>) -> Result<(), String> {
     loop {
         queue.dispatch_pending(&mut st).map_err(|e| e.to_string())?;
         conn.flush().map_err(|e| e.to_string())?;
@@ -111,18 +126,7 @@ fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: 
 }
 
 impl State {
-    fn offer_selection(&mut self, c: Content) {
-        let payload: Vec<(String, Arc<[u8]>)> = match c {
-            Content::Text { text, html } => {
-                let t: Arc<[u8]> = Arc::from(text.into_bytes());
-                let mut v: Vec<_> = TEXT_MIMES.iter().map(|m| (m.to_string(), t.clone())).collect();
-                if let Some(h) = html {
-                    v.push(("text/html".into(), Arc::from(h.into_bytes())));
-                }
-                v
-            }
-            Content::Image { png, .. } => vec![("image/png".into(), png)],
-        };
+    fn offer_selection(&mut self, payload: Vec<(String, Arc<[u8]>)>) {
         let payload: Payload = Arc::new(payload);
         let src = self.manager.create_data_source(&self.qh, payload.clone());
         for (m, _) in payload.iter() {

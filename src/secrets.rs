@@ -45,8 +45,7 @@ pub async fn delete_key(name: &'static str) -> Result<bool, String> {
     .await
 }
 
-/// The stored key, for the GIF search later on.
-#[allow(dead_code)]
+/// The stored key, for the GIF search.
 pub async fn get_key(name: &'static str) -> Result<Option<String>, String> {
     off_thread(move || match entry(name)?.get_password() {
         Ok(k) => Ok(Some(k)),
