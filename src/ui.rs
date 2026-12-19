@@ -834,7 +834,6 @@ impl App {
                         width: if selected { 2.0 } else { 1.0 },
                         radius: 7.0.into(),
                     },
-                    shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.08), offset: iced::Vector::new(0.0, 1.0), blur_radius: 2.0 },
                     ..Default::default()
                 }
             })
