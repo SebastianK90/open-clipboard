@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.9"
+version = "0.1.12"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
@@ -48,3 +48,7 @@ codegen-units = 1
 opt-level = "z"
 strip = true
 panic = "abort"
+
+[patch.crates-io]
+# iced's Wayland clipboard crashes on KDE; see vendor/window_clipboard/README.md.
+window_clipboard = { path = "vendor/window_clipboard" }

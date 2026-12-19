@@ -60,6 +60,7 @@ pub enum Message {
     Delete(u64),
     ClearAll,
     Insert(&'static str, bool),
+    Reopen,
     InsertPending,
     ClearPending,
     SkinTone(u8),
@@ -85,6 +86,8 @@ pub struct App {
     thumbs: HashMap<u64, image::Handle>,
     window: Option<window::Id>,
     focused_once: bool,
+    /// Where the panel was last (not known on Wayland), so it comes back there after an insert.
+    last_pos: Option<iced::Point>,
     focused: bool,
     tab: Tab,
     query: String,
@@ -115,6 +118,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         thumbs: HashMap::new(),
         window: None,
         focused_once: false,
+        last_pos: None,
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -255,8 +259,6 @@ impl App {
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
-        self.look = crate::system::look();
-        paste::remember_target();
         self.tab = match panel {
             Panel::Clipboard => Tab::Clipboard,
             Panel::Emoji => Tab::Emoji,
@@ -266,11 +268,18 @@ impl App {
         self.group = RECENT;
         self.menu = None;
         self.pending.clear();
+        self.show(position())
+    }
+
+    /// Opens the window without resetting tab, category or search (used after an emoji insert).
+    fn show(&mut self, position: window::Position) -> Task<Message> {
+        self.look = crate::system::look();
+        paste::remember_target();
         self.focused_once = false;
         let (id, open) = window::open(window::Settings {
             size: Size::new(self.cfg.width, self.cfg.height),
             min_size: Some(Size::new(300.0, 300.0)),
-            position: position(),
+            position,
             decorations: false,
             resizable: true,
             level: window::Level::AlwaysOnTop,
@@ -342,16 +351,21 @@ impl App {
         }
         let previous = self.history.items.first().map(|i| i.content.clone());
         let (keys, delay) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms);
+        // Like Windows, the emoji panel stays open: it hides so the target app gets
+        // focus and the paste, then comes back on the same tab.
         close.chain(Task::future(async move {
             let pasted = paste::paste(keys, delay).await;
             // If paste failed the text stays on the clipboard for a manual Ctrl+V.
             if let (true, Some(prev)) = (pasted, previous) {
-                // Give the target app time to read the clipboard before restoring it.
-                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-                clip::set(&prev, false);
+                tokio::spawn(async move {
+                    // Give the target app time to read the clipboard before restoring it.
+                    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                    clip::set(&prev, false);
+                });
             }
+            pasted
         })
-        .discard())
+        .then(|pasted| if pasted { Task::done(Message::Reopen) } else { Task::none() }))
     }
 
     fn apply_settings(&mut self) {
@@ -460,6 +474,7 @@ impl App {
                         self.cfg.height = s.height;
                     }
                     window::Event::Closed => self.window = None,
+                    window::Event::Opened { position: Some(p), .. } | window::Event::Moved(p) => self.last_pos = Some(p),
                     _ => {}
                 }
                 Task::none()
@@ -562,6 +577,11 @@ impl App {
                 Task::none()
             }
             Message::Close => self.close(),
+            Message::Reopen => match (self.window, self.last_pos) {
+                (Some(_), _) => Task::none(),
+                (None, Some(p)) => self.show(window::Position::Specific(p)),
+                (None, None) => self.show(position()),
+            },
             Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
             Message::CatScrolled(x, max) => {
                 self.cat_scroll = (x, max);
