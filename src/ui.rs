@@ -86,9 +86,9 @@ pub enum Message {
     GifKeySave,
     GifKeyDelete,
     GifKeyStatus(usize, Result<bool, String>),
-    GifKey(Result<Option<String>, String>),
+    GifKey(Result<gifs::Keys, String>),
     GifTerms(Vec<String>),
-    GifList(u64, Result<Vec<Gif>, String>),
+    GifList(u64, Result<(&'static str, Vec<Gif>), String>),
     GifAnim(String, Anim),
     GifSearch(u64),
     GifPick(usize),
@@ -123,7 +123,9 @@ pub struct App {
     gif_input: String,
     gif_stored: [Option<Result<bool, String>>; 2],
     /// GIPHY key from the credential store (None until loaded), trending terms, shown GIFs.
-    gif_key: Option<Result<Option<String>, String>>,
+    gif_key: Option<Result<gifs::Keys, String>>,
+    /// Provider whose GIFs are shown (differs from the chosen one after a failover).
+    gif_source: Option<&'static str>,
     gif_terms: Vec<String>,
     gif_list: Vec<Gif>,
     gif_status: Option<String>,
@@ -156,6 +158,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         gif_input: Default::default(),
         gif_stored: Default::default(),
         gif_key: None,
+        gif_source: None,
         gif_terms: Vec::new(),
         gif_list: Vec::new(),
         gif_status: None,
@@ -293,6 +296,11 @@ fn history_view_items(app: &App) -> Vec<&history::Item> {
 }
 
 impl App {
+    /// Provider whose attribution and search placeholder are shown: the one that answered last.
+    fn gif_shown(&self) -> &'static str {
+        self.gif_source.unwrap_or(GIF_PROVIDERS[self.gif_index()].0)
+    }
+
     fn gif_index(&self) -> usize {
         GIF_PROVIDERS.iter().position(|p| p.0 == self.cfg.gif_provider).unwrap_or(0)
     }
@@ -425,8 +433,8 @@ impl App {
     /// Opening the GIF tab: load the key first, then trending terms and GIFs.
     fn gif_open(&mut self) -> Task<Message> {
         match &self.gif_key {
-            None => Task::perform(secrets::get_key(GIF_PROVIDERS[self.gif_index()].0), Message::GifKey),
-            Some(Ok(Some(_))) => self.gif_fetch(),
+            None => Task::perform(secrets::gif_keys(GIF_PROVIDERS[self.gif_index()].0), Message::GifKey),
+            Some(Ok(k)) if !k.is_empty() => self.gif_fetch(),
             Some(_) => Task::none(),
         }
     }
@@ -436,7 +444,7 @@ impl App {
         self.gif_gen += 1;
         self.selected = 0;
         let generation = self.gif_gen;
-        let Some(Ok(Some(key))) = self.gif_key.clone() else { return Task::none() };
+        let Some(Ok(keys)) = self.gif_key.clone() else { return Task::none() };
         let q = self.query.trim();
         if q.is_empty() && self.group == RECENT {
             self.gif_list = self.gif_recent.clone();
@@ -446,7 +454,7 @@ impl App {
         let query = if !q.is_empty() { Some(q.to_string()) } else { self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i).cloned()) };
         self.gif_list.clear();
         self.gif_status = Some(t("Wird geladen …", "Loading …").into());
-        Task::perform(gifs::gifs(GIF_PROVIDERS[self.gif_index()].0, key, query, t("de", "en")), move |r| Message::GifList(generation, r))
+        Task::perform(gifs::gifs(keys, query, t("de", "en")), move |r| Message::GifList(generation, r))
     }
 
     /// Fetches the previews not in memory yet and forgets those no longer shown.
@@ -672,6 +680,7 @@ impl App {
                 self.gif_input.clear();
                 // The GIF tab loads the new provider's key and terms next time.
                 self.gif_key = None;
+                self.gif_source = None;
                 self.gif_terms.clear();
                 Task::none()
             }
@@ -693,13 +702,16 @@ impl App {
                 self.gif_stored[i] = Some(r);
                 // Load the key again next time the GIF tab opens.
                 self.gif_key = None;
+                self.gif_source = None;
                 Task::none()
             }
             Message::GifKey(k) => {
-                let key = k.as_ref().ok().cloned().flatten();
+                let keys = k.as_ref().ok().cloned().unwrap_or_default();
                 self.gif_key = Some(k);
-                let Some(key) = key else { return Task::none() };
-                let terms = Task::perform(gifs::trending_terms(GIF_PROVIDERS[self.gif_index()].0, key, t("de", "en")), |r| Message::GifTerms(r.unwrap_or_default()));
+                if keys.is_empty() {
+                    return Task::none();
+                }
+                let terms = Task::perform(gifs::trending_terms(keys, t("de", "en")), |r| Message::GifTerms(r.unwrap_or_default()));
                 terms.chain(self.gif_fetch())
             }
             Message::GifTerms(v) => {
@@ -710,7 +722,8 @@ impl App {
             Message::GifSearch(_) => Task::none(),
             Message::GifList(generation, r) if generation == self.gif_gen => {
                 match r {
-                    Ok(list) => {
+                    Ok((source, list)) => {
+                        self.gif_source = Some(source);
                         self.gif_status = list.is_empty().then(|| t("Keine Treffer.", "No results.").into());
                         self.gif_list = list;
                     }
@@ -892,12 +905,12 @@ impl App {
         .align_y(Alignment::Center)
         .padding(iced::Padding { top: 8.0, right: 8.0, bottom: 4.0, left: 15.0 });
         let mut col = column![mouse_area(title).on_press(Message::Drag), self.tab_row()].spacing(2);
-        let gif_ready = matches!(self.gif_key, Some(Ok(Some(_))));
+        let gif_ready = matches!(&self.gif_key, Some(Ok(k)) if !k.is_empty());
         if matches!(self.tab, Tab::Home | Tab::Emoji) || (self.tab == Tab::Gif && gif_ready) || (self.tab == Tab::Clipboard && !self.query.is_empty()) {
             let placeholder = match self.tab {
                 Tab::Emoji => t("Emojis suchen", "Search emoji"),
                 // KLIPY requires exactly "Search KLIPY" as the placeholder.
-                Tab::Gif if self.cfg.gif_provider == "klipy" => "Search KLIPY",
+                Tab::Gif if self.gif_shown() == "klipy" => "Search KLIPY",
                 Tab::Gif => t("GIPHY-GIFs durchsuchen", "Search GIPHY GIFs"),
                 Tab::Clipboard => t("Verlauf durchsuchen", "Search history"),
                 _ => t("Suche", "Search"),
@@ -1143,7 +1156,7 @@ impl App {
         match &self.gif_key {
             None => return centered("…"),
             Some(Err(e)) => return centered(e),
-            Some(Ok(None)) => {
+            Some(Ok(k)) if k.is_empty() => {
                 return container(
                     column![
                         text(format!("{} {}", t("Für GIFs wird ein eigener API-Key gebraucht:", "GIFs need your own API key:"), GIF_PROVIDERS[self.gif_index()].1)).size(13).center(),
@@ -1156,7 +1169,7 @@ impl App {
                 .padding(16)
                 .into();
             }
-            Some(Ok(Some(_))) => {}
+            Some(Ok(_)) => {}
         }
         let title = if !self.query.trim().is_empty() {
             self.query.trim()
@@ -1166,7 +1179,7 @@ impl App {
             self.group.checked_sub(1).and_then(|i| self.gif_terms.get(i)).map_or(t("Populär", "Trending"), |s| s.as_str())
         };
         let faint = |th: &Theme| text::Style { color: Some(Color { a: 0.7, ..th.palette().text }) };
-        let head = row![text(title).size(14), iced::widget::space::horizontal(), text(if self.cfg.gif_provider == "klipy" { t("Unterstützt von KLIPY", "Powered by KLIPY") } else { t("Unterstützt von GIPHY", "Powered by GIPHY") }).size(11).style(faint)]
+        let head = row![text(title).size(14), iced::widget::space::horizontal(), text(if self.gif_shown() == "klipy" { t("Unterstützt von KLIPY", "Powered by KLIPY") } else { t("Unterstützt von GIPHY", "Powered by GIPHY") }).size(11).style(faint)]
             .align_y(Alignment::Center)
             .padding(iced::Padding { top: 6.0, right: 18.0, bottom: 6.0, left: 16.0 });
         if let Some(s) = &self.gif_status {

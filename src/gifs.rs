@@ -58,13 +58,18 @@ fn agent() -> &'static ureq::Agent {
 }
 
 fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, String> {
-    let mut r = req.call().map_err(|e| e.to_string())?;
+    fetch_status(req).map_err(|e| e.1)
+}
+
+/// Like `fetch`, but keeps the HTTP status (0 = no response) so 429 can trigger a failover.
+fn fetch_status(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, (u16, String)> {
+    let mut r = req.call().map_err(|e| (0, e.to_string()))?;
     let status = r.status().as_u16();
-    let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string())?;
+    let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| (0, e.to_string()))?;
     if (200..300).contains(&status) {
         return Ok(body);
     }
-    Err(api_error(status, &body))
+    Err((status, api_error(status, &body)))
 }
 
 /// The provider's own error text (KLIPY answers a bad key with 404 + "The provided API key is invalid.").
@@ -84,46 +89,157 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
-/// Trending GIFs, or search results for `query`. `lang` is "de" or "en".
-pub async fn gifs(provider: &'static str, key: String, query: Option<String>, lang: &'static str) -> Result<Vec<Gif>, String> {
-    blocking(move || {
-        let path = if query.is_some() { "search" } else { "trending" };
-        if provider == "klipy" {
-            // The key is part of the path: percent-encode anything but unreserved characters.
-            let key: String = key.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-            let mut req = agent()
-                .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
-                .query("per_page", "36")
-                .query("locale", if lang == "de" { "de" } else { "us" })
-                .query("content_filter", "medium")
-                .query("format_filter", "gif");
-            if let Some(q) = &query {
-                req = req.query("q", q);
-            }
-            return parse_klipy(&fetch(req)?);
-        }
-        let mut req = agent().get(format!("{}/v1/gifs/{path}", base(provider))).query("api_key", &key).query("limit", "36").query("rating", "pg-13");
-        if let Some(q) = &query {
-            req = req.query("q", q).query("lang", lang);
-        }
-        parse_gifs(&fetch(req)?)
-    })
-    .await
+/// API keys of the providers that have one, the chosen (primary) provider first.
+pub type Keys = Vec<(&'static str, String)>;
+
+/// Trending GIFs, or search results for `query`, from the first provider with quota left.
+/// Returns the provider that answered (its attribution must be shown). `lang` is "de" or "en".
+pub async fn gifs(keys: Keys, query: Option<String>, lang: &'static str) -> Result<(&'static str, Vec<Gif>), String> {
+    blocking(move || routed(&keys, |provider, key| gifs_from(provider, key, query.as_deref(), lang))).await
 }
 
-/// The "Trending now" search terms (the panel shows 4).
-pub async fn trending_terms(provider: &'static str, key: String, lang: &'static str) -> Result<Vec<String>, String> {
-    blocking(move || {
-        let (req, field) = if provider == "klipy" {
-            let locale = if lang == "de" { "de_DE" } else { "en_US" };
-            (agent().get(format!("{}/v2/trending_terms", base(provider))).query("key", &key).query("locale", locale).query("limit", "4"), "results")
-        } else {
-            (agent().get(format!("{}/v1/trending/searches", base(provider))).query("api_key", &key), "data")
+/// The "Trending now" search terms (the panel shows 4), routed like `gifs`.
+pub async fn trending_terms(keys: Keys, lang: &'static str) -> Result<Vec<String>, String> {
+    blocking(move || routed(&keys, |provider, key| terms_from(provider, key, lang)).map(|r| r.1)).await
+}
+
+fn gifs_from(provider: &str, key: &str, query: Option<&str>, lang: &str) -> Result<Vec<Gif>, (u16, String)> {
+    let path = if query.is_some() { "search" } else { "trending" };
+    if provider == "klipy" {
+        // The key is part of the path: percent-encode anything but unreserved characters.
+        let key: String = key.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        let mut req = agent()
+            .get(format!("{}/api/v1/{key}/gifs/{path}", base(provider)))
+            .query("per_page", "36")
+            .query("locale", if lang == "de" { "de" } else { "us" })
+            .query("content_filter", "medium")
+            .query("format_filter", "gif");
+        if let Some(q) = query {
+            req = req.query("q", q);
+        }
+        return parse_klipy(&fetch_status(req)?).map_err(|e| (0, e));
+    }
+    // GIPHY: default 25, beta keys allow up to 50; 20 keeps each call light.
+    let mut req = agent().get(format!("{}/v1/gifs/{path}", base(provider))).query("api_key", key).query("limit", GIPHY_LIMIT).query("rating", "pg-13");
+    if let Some(q) = query {
+        req = req.query("q", q).query("lang", lang);
+    }
+    parse_gifs(&fetch_status(req)?).map_err(|e| (0, e))
+}
+
+const GIPHY_LIMIT: &str = "20";
+
+fn terms_from(provider: &str, key: &str, lang: &str) -> Result<Vec<String>, (u16, String)> {
+    let (req, field) = if provider == "klipy" {
+        let locale = if lang == "de" { "de_DE" } else { "en_US" };
+        (agent().get(format!("{}/v2/trending_terms", base(provider))).query("key", key).query("locale", locale).query("limit", "4"), "results")
+    } else {
+        (agent().get(format!("{}/v1/trending/searches", base(provider))).query("api_key", key), "data")
+    };
+    let v: serde_json::Value = serde_json::from_slice(&fetch_status(req)?).map_err(|e| (0, e.to_string()))?;
+    Ok(v[field].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).take(4).collect())
+}
+
+/// Requests allowed per provider and rolling window (both providers: 100 per hour).
+pub const MAX_PER_WINDOW: usize = 100;
+pub const WINDOW_SECS: u64 = 3600;
+
+fn name(provider: &str) -> &'static str {
+    crate::secrets::GIF_PROVIDERS.iter().find(|p| p.0 == provider).map_or("?", |p| p.1)
+}
+
+/// Rolling-window request counter per provider. Timestamps are unix seconds and are saved
+/// to `gif_rate_limits.json`, so a restart does not reset the quota.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Limiter {
+    calls: std::collections::HashMap<String, Vec<u64>>,
+    /// After an HTTP 429: unix second until which the provider counts as exhausted.
+    blocked: std::collections::HashMap<String, u64>,
+    /// Provider of the last request, to log switches.
+    #[serde(skip)]
+    last: Option<String>,
+}
+
+impl Limiter {
+    /// Requests in the window ending at `now` (MAX_PER_WINDOW while blocked by a 429).
+    fn used(&mut self, p: &str, now: u64) -> usize {
+        let v = self.calls.entry(p.to_string()).or_default();
+        v.retain(|t| now < t + WINDOW_SECS);
+        if self.blocked.get(p).is_some_and(|until| now < *until) { MAX_PER_WINDOW } else { v.len() }
+    }
+
+    /// Seconds until `p` may be asked again.
+    fn free_in(&self, p: &str, now: u64) -> u64 {
+        let blocked = self.blocked.get(p).map_or(0, |u| u.saturating_sub(now));
+        let v = self.calls.get(p).map_or(&[][..], |v| v.as_slice());
+        let full = if v.len() >= MAX_PER_WINDOW { v.iter().min().map_or(0, |t| (t + WINDOW_SECS).saturating_sub(now)) } else { 0 };
+        blocked.max(full)
+    }
+
+    /// The first provider in `order` with quota left, or the seconds until one is free.
+    /// Records the request for the chosen provider.
+    pub fn take(&mut self, order: &[&'static str], now: u64) -> Result<&'static str, u64> {
+        let Some(&p) = order.iter().find(|p| self.used(p, now) < MAX_PER_WINDOW) else {
+            let wait = order.iter().map(|p| self.free_in(p, now)).min().unwrap_or(0);
+            let state: Vec<_> = order.iter().map(|p| format!("{}: {}/{MAX_PER_WINDOW}", name(p), self.used(p, now))).collect();
+            eprintln!("open-clipboard: GIF rate limit reached ({}), next request possible in {wait}s", state.join(", "));
+            return Err(wait);
         };
-        let v: serde_json::Value = serde_json::from_slice(&fetch(req)?).map_err(|e| e.to_string())?;
-        Ok(v[field].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_owned)).take(4).collect())
-    })
-    .await
+        self.calls.entry(p.to_string()).or_default().push(now);
+        let n = self.used(p, now);
+        match self.last.replace(p.to_string()) {
+            Some(prev) if prev != p => {
+                let prev_used = self.used(&prev, now);
+                let what = if Some(&p) == order.first() { "back to" } else { "failover to" };
+                eprintln!("open-clipboard: {}: {prev_used}/{MAX_PER_WINDOW} -> {what} {} ({n}/{MAX_PER_WINDOW})", name(&prev), name(p));
+            }
+            _ => {}
+        }
+        Ok(p)
+    }
+
+    /// The provider answered 429: treat it as exhausted for a full window.
+    pub fn too_many(&mut self, p: &str, now: u64) {
+        eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {WINDOW_SECS}s", name(p));
+        self.blocked.insert(p.to_string(), now + WINDOW_SECS);
+    }
+}
+
+fn limiter_path() -> PathBuf {
+    crate::config::data_dir().join("gif_rate_limits.json")
+}
+
+fn with_limiter<T>(f: impl FnOnce(&mut Limiter) -> T) -> T {
+    static L: std::sync::Mutex<Option<Limiter>> = std::sync::Mutex::new(None);
+    let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
+    let l = g.get_or_insert_with(|| std::fs::read(limiter_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    let out = f(l);
+    let _ = std::fs::write(limiter_path(), serde_json::to_vec(&*l).unwrap_or_default());
+    out
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Calls the first provider with quota; on HTTP 429 marks it exhausted and tries the next.
+fn routed<T>(keys: &Keys, mut call: impl FnMut(&'static str, &str) -> Result<T, (u16, String)>) -> Result<(&'static str, T), String> {
+    let order: Vec<&'static str> = keys.iter().map(|k| k.0).collect();
+    loop {
+        let p = with_limiter(|l| l.take(&order, now_secs())).map_err(|wait| {
+            format!(
+                "{} {}",
+                crate::i18n::t("Abfrage-Limit aller GIF-Anbieter erreicht.", "Request limit of all GIF providers reached."),
+                crate::i18n::t("Nächste Anfrage in", "Next request in").to_string() + &format!(" {} min.", wait.div_ceil(60).max(1))
+            )
+        })?;
+        let key = &keys.iter().find(|k| k.0 == p).expect("order comes from keys").1;
+        match call(p, key) {
+            Ok(v) => return Ok((p, v)),
+            Err((429, _)) => with_limiter(|l| l.too_many(p, now_secs())),
+            Err((_, e)) => return Err(e),
+        }
+    }
 }
 
 fn http_url(x: &serde_json::Value) -> Option<String> {
@@ -232,6 +348,72 @@ mod tests {
         assert!(g[0].full.ends_with("downsized.gif"));
         assert_eq!(g[1].id, "evil");
         assert!(g[1].full.ends_with("o.gif"));
+    }
+
+    use super::{Limiter, MAX_PER_WINDOW, WINDOW_SECS};
+    const BOTH: [&str; 2] = ["giphy", "klipy"];
+
+    #[test]
+    fn rate_limit_normal_operation_uses_primary() {
+        let mut l = Limiter::default();
+        for i in 0..MAX_PER_WINDOW as u64 {
+            assert_eq!(l.take(&BOTH, 1000 + i), Ok("giphy"));
+        }
+    }
+
+    #[test]
+    fn rate_limit_fails_over_on_request_101() {
+        let mut l = Limiter::default();
+        for _ in 0..MAX_PER_WINDOW {
+            assert_eq!(l.take(&BOTH, 1000), Ok("giphy"));
+        }
+        assert_eq!(l.take(&BOTH, 1001), Ok("klipy"));
+        assert_eq!(l.used("klipy", 1001), 1);
+    }
+
+    #[test]
+    fn rate_limit_returns_to_primary_after_window() {
+        let mut l = Limiter::default();
+        for _ in 0..MAX_PER_WINDOW {
+            l.take(&BOTH, 1000).unwrap();
+        }
+        assert_eq!(l.take(&BOTH, 1000 + WINDOW_SECS - 1), Ok("klipy"));
+        assert_eq!(l.take(&BOTH, 1000 + WINDOW_SECS), Ok("giphy"));
+    }
+
+    #[test]
+    fn rate_limit_429_fails_over_for_the_window() {
+        let mut l = Limiter::default();
+        assert_eq!(l.take(&BOTH, 1000), Ok("giphy"));
+        l.too_many("giphy", 1000);
+        assert_eq!(l.take(&BOTH, 1001), Ok("klipy"));
+        assert_eq!(l.take(&BOTH, 1000 + WINDOW_SECS - 1), Ok("klipy"));
+        assert_eq!(l.take(&BOTH, 1000 + WINDOW_SECS), Ok("giphy"));
+    }
+
+    #[test]
+    fn rate_limit_both_exhausted_reports_wait() {
+        let mut l = Limiter::default();
+        for _ in 0..MAX_PER_WINDOW {
+            l.take(&BOTH, 1000).unwrap();
+        }
+        for _ in 0..MAX_PER_WINDOW {
+            assert_eq!(l.take(&BOTH, 1600), Ok("klipy"));
+        }
+        // GIPHY's oldest request leaves the window first: 1000 + 3600 - 2000.
+        assert_eq!(l.take(&BOTH, 2000), Err(2600));
+        // Only one provider configured: no failover target.
+        assert_eq!(Limiter::default().take(&["klipy"], 0).map(|_| ()), Ok(()));
+    }
+
+    #[test]
+    fn rate_limit_survives_restart() {
+        let mut l = Limiter::default();
+        for _ in 0..MAX_PER_WINDOW {
+            l.take(&BOTH, 1000).unwrap();
+        }
+        let mut l: Limiter = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
+        assert_eq!(l.take(&BOTH, 1001), Ok("klipy"));
     }
 
     #[test]
