@@ -42,18 +42,22 @@ impl Entry {
     }
 }
 
-/// (icon, German, English)
-pub const EMOJI_GROUPS: [(&str, &str, &str); 9] = [
-    ("😀", "Smileys", "Smileys"),
-    ("👋", "Menschen", "People"),
-    ("🐱", "Tiere & Natur", "Animals & nature"),
-    ("🍕", "Essen", "Food"),
-    ("✈️", "Reisen", "Travel"),
-    ("⚽", "Aktivitäten", "Activities"),
-    ("💡", "Objekte", "Objects"),
-    ("❤️", "Symbole", "Symbols"),
-    ("🏁", "Flaggen", "Flags"),
+/// (German, English): the Win+. emoji categories, names as in the German/English Windows panel.
+/// Flags have no category on Windows; the last group holds country flags where the font draws them.
+pub const EMOJI_GROUPS: [(&str, &str); 7] = [
+    ("Smiley-Gesichter und -Tiere", "Smiley faces and animals"),
+    ("Menschen", "People"),
+    ("Feierlichkeiten und Objekte", "Celebrations and objects"),
+    ("Nahrung und Pflanzen", "Food and plants"),
+    ("Transport und Orte", "Transportation and places"),
+    ("Symbole", "Symbols"),
+    ("Flaggen", "Flags"),
 ];
+const FLAGS: usize = 6;
+
+/// Emoji per category in the order of the Windows 11 panel (read from it tile by tile),
+/// blocks separated by blank lines, matching EMOJI_GROUPS.
+const EMOJI_ORDER: &str = include_str!("emoji_order.txt");
 
 pub const SYMBOL_GROUPS: [(&str, &str); 7] =
     [("Satzzeichen", "Punctuation"), ("Währung", "Currency"), ("Pfeile", "Arrows"), ("Mathe", "Math"), ("Latein", "Latin"), ("Griechisch", "Greek"), ("Sonstige", "Other")];
@@ -702,21 +706,38 @@ fn parse_blocks(src: &'static str, sep: char, kind: Kind, out: &mut Vec<Entry>) 
     }
 }
 
+fn keywords(e: Option<&emojis::Emoji>) -> String {
+    let Some(e) = e else { return String::new() };
+    let mut k = e.name().to_lowercase();
+    for s in e.shortcodes() {
+        k.push(' ');
+        k.push_str(&s.replace('_', " "));
+    }
+    k
+}
+
 fn build() -> Catalog {
     let cov = Coverage::detect();
     let emoji_font = cov.family.clone().map(|f| &*Box::leak(f.into_boxed_str()));
     let mut entries = Vec::with_capacity(2200);
-    for e in emojis::iter() {
-        let group = emojis::Group::iter().position(|g| g == e.group()).unwrap_or(0);
-        if !cov.can_draw(e, group) {
+    let mut seen = HashSet::new();
+    for (group, block) in EMOJI_ORDER.split("\n\n").enumerate() {
+        for text in block.lines() {
+            let e = emojis::get(text).or_else(|| emojis::get(text.trim_end_matches('\u{FE0F}')));
+            seen.insert(e.map_or(text, |e| e.as_str()));
+            if cov.can_draw(text, e) {
+                entries.push(Entry { text, kind: Kind::Emoji, keywords: keywords(e), group, emoji: e });
+            }
+        }
+    }
+    // Emoji the Windows panel doesn't list: country flags get their own tab, the rest is found by search only.
+    for e in emojis::iter().filter(|e| !seen.contains(e.as_str())) {
+        let flag = e.group() == emojis::Group::Flags;
+        if (flag && !cov.flags) || !cov.can_draw(e.as_str(), Some(e)) {
             continue;
         }
-        let mut keywords = e.name().to_lowercase();
-        for s in e.shortcodes() {
-            keywords.push(' ');
-            keywords.push_str(&s.replace('_', " "));
-        }
-        entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords, group, emoji: Some(e) });
+        let group = if flag { FLAGS } else { usize::MAX };
+        entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords: keywords(Some(e)), group, emoji: Some(e) });
     }
     parse_blocks(KAOMOJI, '\t', Kind::Kaomoji, &mut entries);
     parse_blocks(SYMBOLS, ' ', Kind::Symbol, &mut entries);
@@ -767,18 +788,16 @@ impl Coverage {
         Coverage { codepoints, max_version, flags, family }
     }
 
-    fn can_draw(&self, e: &emojis::Emoji, group: usize) -> bool {
-        if group == 8 && !self.flags {
-            return false;
-        }
+    fn can_draw(&self, text: &str, e: Option<&emojis::Emoji>) -> bool {
         if self.codepoints.is_empty() {
             return true;
         }
-        let v = e.unicode_version();
-        if (v.major(), v.minor()) > self.max_version {
-            return false;
+        if let Some(v) = e.map(|e| e.unicode_version()) {
+            if (v.major(), v.minor()) > self.max_version {
+                return false;
+            }
         }
-        e.as_str().chars().all(|c| matches!(c as u32, 0x200D | 0xFE0F | 0x20E3) || self.codepoints.contains(&(c as u32)) || (c as u32) < 0x80)
+        text.chars().all(|c| matches!(c as u32, 0x200D | 0xFE0F | 0x20E3) || self.codepoints.contains(&(c as u32)) || (c as u32) < 0x80)
     }
 }
 
@@ -796,5 +815,19 @@ mod tests {
         if let Some(w) = wave {
             assert_ne!(w.with_tone(3), "👋");
         }
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    #[test]
+    fn windows_order_blocks_match_groups() {
+        let blocks: Vec<_> = super::EMOJI_ORDER.split("\n\n").collect();
+        assert_eq!(blocks.len(), super::EMOJI_GROUPS.len() - 1);
+        assert_eq!(blocks[0].lines().next(), Some("😀"));
+        assert_eq!(blocks[5].lines().last(), Some("🕧"));
+        let c = super::build();
+        let first = c.entries.iter().find(|e| e.kind == super::Kind::Emoji && e.group == 1).map(|e| e.text);
+        assert_eq!(first, Some("👩"));
     }
 }

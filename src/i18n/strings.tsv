@@ -73,13 +73,7 @@ Request limit of all GIF providers reached.	Limit požadavků všech poskytovate
 Next request in	Další požadavek za	Prochaine requête dans	Prossima richiesta tra	次のリクエストまで
 Show clipboard history	Zobrazit historii schránky	Afficher l'historique du presse-papiers	Mostra cronologia appunti	クリップボードの履歴を表示
 Show emoji panel	Zobrazit panel emoji	Afficher le panneau d'emoji	Mostra pannello emoji	絵文字パネルを表示
-Smileys	Smajlíci	Smileys	Faccine	スマイリー
 People	Lidé	Personnes	Persone	人
-Animals & nature	Zvířata a příroda	Animaux et nature	Animali e natura	動物と自然
-Food	Jídlo	Nourriture	Cibo	食べ物
-Travel	Cestování	Voyages	Viaggi	旅行
-Activities	Aktivity	Activités	Attività	アクティビティ
-Objects	Objekty	Objets	Oggetti	物
 Flags	Vlajky	Drapeaux	Bandiere	旗
 Punctuation	Interpunkce	Ponctuation	Punteggiatura	句読点
 Currency	Měna	Devises	Valuta	通貨
@@ -96,3 +90,7 @@ Sad	Smutné	Triste	Triste	悲しい
 Angry	Naštvané	En colère	Arrabbiato	怒り
 Panels	Panely	Panneaux	Pannelli	パネル
 API key	Klíč API	Clé API	Chiave API	API キー
+Smiley faces and animals	Smajlíci a zvířata	Visages souriants et animaux	Faccine e animali	スマイリーと動物
+Celebrations and objects	Oslavy a předměty	Fêtes et objets	Celebrazioni e oggetti	お祝いとオブジェクト
+Food and plants	Jídlo a rostliny	Nourriture et plantes	Cibo e piante	食べ物と植物
+Transportation and places	Doprava a místa	Transports et lieux	Trasporti e luoghi	乗り物と場所

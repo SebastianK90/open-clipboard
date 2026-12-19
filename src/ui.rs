@@ -231,7 +231,7 @@ fn kind_of(tab: Tab) -> Kind {
 
 fn group_name(kind: Kind, g: usize) -> &'static str {
     match kind {
-        Kind::Emoji => t(EMOJI_GROUPS[g].1, EMOJI_GROUPS[g].2),
+        Kind::Emoji => t(EMOJI_GROUPS[g].0, EMOJI_GROUPS[g].1),
         Kind::Kaomoji => t(KAOMOJI_GROUPS[g].0, KAOMOJI_GROUPS[g].1),
         Kind::Symbol => t(SYMBOL_GROUPS[g].0, SYMBOL_GROUPS[g].1),
     }
@@ -583,7 +583,8 @@ impl App {
             }
             Message::App(AppEvent::Quit) => {
                 self.cfg.save();
-                iced::exit()
+                // iced::exit() left the process running on Windows (hook/tray threads); history writes are atomic.
+                std::process::exit(0)
             }
             Message::Window(id, ev) => {
                 if Some(id) != self.window {
@@ -1020,8 +1021,10 @@ impl App {
                 }
             }
             Kind::Emoji => {
-                for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
-                    r = r.push(tab_button(Icon::Emoji(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
+                // Like Win+.: monochrome category glyphs; the flags tab only where the font draws flags.
+                let has_flags = catalog::get().entries.iter().any(|e| e.kind == Kind::Emoji && e.group == EMOJI_ICONS.len() - 1);
+                for (i, icon) in EMOJI_ICONS.into_iter().enumerate().filter(|(i, _)| *i < EMOJI_ICONS.len() - 1 || has_flags) {
+                    r = r.push(tab_button(Icon::Svg(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
                 }
             }
             _ => {
@@ -1501,6 +1504,16 @@ const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
 const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
 const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
 const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
+/// Segoe Fluent "EmojiTab…" glyphs, in EMOJI_GROUPS order (flags: no Windows tab, so a flag glyph).
+const EMOJI_ICONS: [Ico; 7] = [
+    Ico(include_bytes!("icons/smiley.svg"), '\u{ED54}'),
+    Ico(include_bytes!("icons/cat_people.svg"), '\u{ED53}'),
+    Ico(include_bytes!("icons/cat_celebration.svg"), '\u{ED55}'),
+    Ico(include_bytes!("icons/cat_food.svg"), '\u{ED56}'),
+    Ico(include_bytes!("icons/cat_travel.svg"), '\u{ED57}'),
+    Ico(include_bytes!("icons/cat_symbols.svg"), '\u{ED58}'),
+    Ico(include_bytes!("icons/cat_flags.svg"), '\u{E7C1}'),
+];
 const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
 
 /// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
@@ -1511,7 +1524,6 @@ struct Ico(&'static [u8], char);
 enum Icon<'a> {
     Svg(Ico),
     Text(&'static str, char),
-    Emoji(&'static str),
     Label(&'a str),
     /// Text in a rounded frame, like the GIF tab of Win+.
     Boxed(&'static str),
@@ -1560,7 +1572,6 @@ fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, acce
             Some(f) => text(glyph).font(f).size(16).into(),
             None => text(t).size(15).into(),
         },
-        Icon::Emoji(t) => emoji_text(t).size(17).into(),
         Icon::Label(t) => text(t).size(14).into(),
         Icon::Boxed(t) => container(text(t).size(9).font(iced::Font { weight: iced::font::Weight::Bold, ..Default::default() }))
             .padding([0, 3])
