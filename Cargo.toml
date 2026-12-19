@@ -32,6 +32,7 @@ enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
 global-hotkey = "0.11"
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "global_shortcuts"] }
 evdev = "0.13"
 libc = "0.2"

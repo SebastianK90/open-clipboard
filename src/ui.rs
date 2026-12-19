@@ -804,7 +804,7 @@ impl App {
         let body = button(container(preview).width(Length::Fill).height(Length::Fixed(58.0)).clip(true))
             .padding(iced::Padding { top: 10.0, right: 4.0, bottom: 10.0, left: 9.0 })
             .width(Length::Fill)
-            .style(|_, _| button::Style::default())
+            .style(|t: &Theme, _| button::Style { text_color: t.palette().text, ..button::Style::default() })
             .on_press(Message::Pick(item.id, false));
         let side: Element<_> = if self.menu == Some(item.id) {
             let plain = matches!(&item.content, Content::Text { .. });

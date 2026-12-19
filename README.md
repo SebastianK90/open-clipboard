@@ -43,7 +43,7 @@ On first start Plasma asks twice:
 
 Wayland lets normal apps neither read other apps' clipboard nor send keystrokes to other windows. open-clipboard therefore uses:
 
-- **Reading**: the `wlr-data-control` protocol (KWin, Hyprland, Sway …) – event driven, no polling, no helper processes.
+- **Reading**: the `ext-data-control` protocol (KWin 6.4+, newer wlroots) or `wlr-data-control` (Hyprland, Sway, older wlroots) – event driven, no polling, no helper processes.
 - **Pasting**: the **RemoteDesktop portal** (xdg-desktop-portal) sends Ctrl+V as keysyms, so it works with any keyboard layout. The one-time permission is kept as a restore token.
 - **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access:
   ```sh
