@@ -55,6 +55,8 @@ pub enum Setting {
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SipFont(bool),
     App(AppEvent),
     Window(window::Id, window::Event),
     Key(Key, Modifiers, bool),
@@ -192,7 +194,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         cat_scroll: (0.0, 0.0),
         look: crate::system::look(),
     };
-    (app, Task::batch(thumbs))
+    (app, Task::batch(thumbs.into_iter().chain([load_sip_font()])))
 }
 
 fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
@@ -231,7 +233,7 @@ fn kind_of(tab: Tab) -> Kind {
 
 fn group_name(kind: Kind, g: usize) -> &'static str {
     match kind {
-        Kind::Emoji => t(EMOJI_GROUPS[g].1, EMOJI_GROUPS[g].2),
+        Kind::Emoji => t(EMOJI_GROUPS[g].0, EMOJI_GROUPS[g].1),
         Kind::Kaomoji => t(KAOMOJI_GROUPS[g].0, KAOMOJI_GROUPS[g].1),
         Kind::Symbol => t(SYMBOL_GROUPS[g].0, SYMBOL_GROUPS[g].1),
     }
@@ -581,9 +583,14 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SipFont(ok) => {
+                SIP_FONT.store(ok, std::sync::atomic::Ordering::Relaxed);
+                Task::none()
+            }
             Message::App(AppEvent::Quit) => {
                 self.cfg.save();
-                iced::exit()
+                // iced::exit() left the process running on Windows (hook/tray threads); history writes are atomic.
+                std::process::exit(0)
             }
             Message::Window(id, ev) => {
                 if Some(id) != self.window {
@@ -701,6 +708,7 @@ impl App {
                     Setting::Language(v) => {
                         self.cfg.language = LANGUAGES.iter().find(|l| l.1 == v).map_or("auto", |l| l.0).into();
                         crate::i18n::set(&self.cfg.language);
+                        crate::tray::relabel();
                     }
                 }
                 self.apply_settings();
@@ -1011,7 +1019,7 @@ impl App {
             return container(r).padding([0, 17]).into();
         }
         let kind = kind_of(self.tab);
-        let mut r = row![tab_button(Icon::Svg(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
+        let mut r = row![tab_button(Icon::Cat(ICON_CLOCK), t("Zuletzt verwendet", "Recently used"), Message::Group(RECENT), self.group == RECENT, accent)].spacing(2).align_y(Alignment::Center);
         match kind {
             _ if self.tab == Tab::Gif => {
                 r = r.push(tab_button(Icon::Label("↗"), t("Populär", "Trending"), Message::Group(0), self.group == 0, accent));
@@ -1020,8 +1028,10 @@ impl App {
                 }
             }
             Kind::Emoji => {
-                for (i, (icon, ..)) in EMOJI_GROUPS.iter().enumerate() {
-                    r = r.push(tab_button(Icon::Emoji(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
+                // Like Win+.: monochrome category glyphs; the flags tab only where the font draws flags.
+                let has_flags = catalog::get().entries.iter().any(|e| e.kind == Kind::Emoji && e.group == EMOJI_ICONS.len() - 1);
+                for (i, icon) in EMOJI_ICONS.into_iter().enumerate().filter(|(i, _)| *i < EMOJI_ICONS.len() - 1 || has_flags) {
+                    r = r.push(tab_button(Icon::Cat(icon), group_name(kind, i), Message::Group(i), self.group == i, accent));
                 }
             }
             _ => {
@@ -1296,7 +1306,12 @@ impl App {
                 }
                 style
             });
-        mouse_area(b.on_press(Message::Insert(s, false))).on_right_press(Message::Insert(s, true)).into()
+        let cell = mouse_area(b.on_press(Message::Insert(s, false))).on_right_press(Message::Insert(s, true));
+        // Like Win+.: hovering an emoji shows its name.
+        match (e.kind, catalog::name(e.text)) {
+            (Kind::Emoji, Some(name)) => with_tip(cell, name, iced::widget::tooltip::Position::Bottom),
+            _ => cell.into(),
+        }
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
@@ -1501,6 +1516,16 @@ const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
 const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
 const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
 const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
+/// Glyphs of the Win+. panel's own icon font (see sip_font), in EMOJI_GROUPS order; flags have no Windows tab.
+const EMOJI_ICONS: [Ico; 7] = [
+    Ico(include_bytes!("icons/cat_smileys.svg"), '\u{ED54}'),
+    Ico(include_bytes!("icons/cat_people.svg"), '\u{ED53}'),
+    Ico(include_bytes!("icons/cat_celebration.svg"), '\u{ED55}'),
+    Ico(include_bytes!("icons/cat_food.svg"), '\u{ED56}'),
+    Ico(include_bytes!("icons/cat_travel.svg"), '\u{ED57}'),
+    Ico(include_bytes!("icons/cat_symbols.svg"), '\u{EB51}'),
+    Ico(include_bytes!("icons/cat_flags.svg"), '\u{E7C1}'),
+];
 const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
 
 /// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
@@ -1510,8 +1535,9 @@ struct Ico(&'static [u8], char);
 
 enum Icon<'a> {
     Svg(Ico),
+    /// Category bar glyph: from the Win+. panel font where Windows has it.
+    Cat(Ico),
     Text(&'static str, char),
-    Emoji(&'static str),
     Label(&'a str),
     /// Text in a rounded frame, like the GIF tab of Win+.
     Boxed(&'static str),
@@ -1538,6 +1564,32 @@ fn icon_font() -> Option<iced::Font> {
     None
 }
 
+/// The icon font of the Windows 11 emoji panel itself ("Emoji SIP Fluent Icons"). It ships with
+/// Windows but isn't installed as a system font, so it is loaded from its app folder at start.
+#[cfg(windows)]
+fn sip_font_path() -> std::path::PathBuf {
+    std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()))
+        .join("SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\InputApp\\Assets\\Fonts\\EmojiSIPIcons.ttf")
+}
+
+#[cfg(windows)]
+fn load_sip_font() -> Task<Message> {
+    match std::fs::read(sip_font_path()) {
+        Ok(bytes) => iced::font::load(bytes).map(|r| Message::SipFont(r.is_ok())),
+        Err(_) => Task::none(),
+    }
+}
+#[cfg(not(windows))]
+fn load_sip_font() -> Task<Message> {
+    Task::none()
+}
+
+static SIP_FONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn sip_font() -> Option<iced::Font> {
+    SIP_FONT.load(std::sync::atomic::Ordering::Relaxed).then(|| iced::Font::with_name("Emoji SIP Fluent Icons"))
+}
+
 /// Monochrome icon tinted with the theme's text colour.
 fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
     if let Some(font) = icon_font() {
@@ -1556,11 +1608,14 @@ fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
 fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
     let content: Element<_> = match icon {
         Icon::Svg(b) => svg_icon(b, 20.0),
+        Icon::Cat(b) => match sip_font() {
+            Some(f) if b.1 != '\u{E7C1}' => text(b.1).font(f).size(18).line_height(1.0).width(Length::Fixed(20.0)).height(Length::Fixed(20.0)).center().into(),
+            _ => svg_icon(b, 20.0),
+        },
         Icon::Text(t, glyph) => match icon_font() {
             Some(f) => text(glyph).font(f).size(16).into(),
             None => text(t).size(15).into(),
         },
-        Icon::Emoji(t) => emoji_text(t).size(17).into(),
         Icon::Label(t) => text(t).size(14).into(),
         Icon::Boxed(t) => container(text(t).size(9).font(iced::Font { weight: iced::font::Weight::Bold, ..Default::default() }))
             .padding([0, 3])
