@@ -11,6 +11,7 @@ mod ipc;
 mod paste;
 #[cfg(target_os = "linux")]
 mod portal;
+mod tray;
 mod ui;
 
 const HELP: &str = "open-clipboard - clipboard history and emoji panel
@@ -19,6 +20,7 @@ Usage:
   open-clipboard            start in the background (if already running: show history)
   open-clipboard toggle     show/hide clipboard history
   open-clipboard emoji      show/hide the emoji panel
+  open-clipboard settings   open the settings
   open-clipboard quit       quit
   open-clipboard autostart on|off
 ";
@@ -35,7 +37,7 @@ fn main() {
                 Err(e) => eprintln!("Autostart: {e}"),
             };
         }
-        Some(cmd @ ("toggle" | "clipboard" | "emoji" | "quit")) => {
+        Some(cmd @ ("toggle" | "clipboard" | "emoji" | "settings" | "quit")) => {
             if !ipc::send(cmd) {
                 eprintln!("open-clipboard is not running.");
                 std::process::exit(1);
@@ -70,6 +72,7 @@ fn run() {
         paste::uinput::init();
         portal::init_remote_desktop();
     }
+    tray::start();
     if let Err(e) = hotkey::apply(&cfg) {
         eprintln!("open-clipboard: shortcut: {e}");
     }

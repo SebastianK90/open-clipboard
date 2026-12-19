@@ -26,6 +26,7 @@ pub fn serve() -> std::io::Result<()> {
             match line.trim() {
                 "toggle" | "clipboard" => events::send(AppEvent::Toggle(Panel::Clipboard)),
                 "emoji" => events::send(AppEvent::Toggle(Panel::Emoji)),
+                "settings" => events::send(AppEvent::Settings),
                 "quit" => events::send(AppEvent::Quit),
                 _ => {}
             }

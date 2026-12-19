@@ -54,7 +54,7 @@ impl Default for Config {
             dark: true,
             glass: false,
             width: 360.0,
-            height: 460.0,
+            height: 400.0,
             skin_tone: 0,
             language: "auto".into(),
         }
@@ -82,8 +82,8 @@ impl Config {
                     eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
                     Config::default()
                 });
-                // 0.1.0 stored its old default size; move it to the Win+V size.
-                if (c.width, c.height) == (380.0, 500.0) {
+                // Earlier versions stored their default sizes; move them to the Win+V size.
+                if matches!((c.width, c.height), (380.0, 500.0) | (360.0, 460.0)) {
                     let d = Config::default();
                     (c.width, c.height) = (d.width, d.height);
                 }
