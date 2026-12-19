@@ -1030,7 +1030,7 @@ impl App {
         let side: Element<_> = if self.menu == Some(item.id) {
             let plain = matches!(&item.content, Content::Text { .. });
             row![
-                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügeneration", "Paste as text"), Message::Pick(item.id, true))),
+                plain.then(|| icon_button(ICON_PASTE_TEXT, 18.0, t("Als Text einfügen", "Paste as text"), Message::Pick(item.id, true))),
                 icon_button(ICON_TRASH, 18.0, t("Löschen", "Delete"), Message::Delete(item.id)),
                 icon_button(ICON_MORE, 16.0, t("Schließen", "Close"), Message::Menu(item.id)),
             ]
@@ -1106,7 +1106,7 @@ impl App {
                     row![
                         emoji_text(&self.pending).size(18).width(Length::Fill),
                         button(text(t("Verwerfen", "Discard")).size(12)).style(button::text).on_press(Message::ClearPending),
-                        button(text(t("Einfügeneration", "Paste")).size(12)).on_press(Message::InsertPending),
+                        button(text(t("Einfügen", "Paste")).size(12)).on_press(Message::InsertPending),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -1240,8 +1240,8 @@ impl App {
             );
         }
         col = col
-            .push(text(t("Einfügeneration", "Paste")).size(15))
-            .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügeneration", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
+            .push(text(t("Einfügen", "Paste")).size(15))
+            .push(checkbox(c.auto_paste).label(t("Direkt in die vorherige App einfügen", "Paste straight into the previous app")).on_toggle(|v| Message::Set(Setting::AutoPaste(v))))
             .push(row![text(t("Einfüge-Tasten", "Paste keys")).width(Length::Fixed(130.0)), pick_list(&PASTE_KEYS[..], PASTE_KEYS.iter().find(|k| **k == c.paste_keys), |k| Message::Set(Setting::PasteKeys(k)))].spacing(8).align_y(Alignment::Center));
         if wayland {
             col = col.push(button(text(t("Einfüge-Berechtigung neu anfragen", "Ask for paste permission again")).size(12)).on_press(Message::RequestPastePermission));
