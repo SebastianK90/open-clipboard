@@ -227,6 +227,11 @@ fn with_limiter<T>(f: impl FnOnce(&mut Limiter) -> T) -> T {
     out
 }
 
+/// Requests per provider in the current window, for the panel's "3/100" display.
+pub fn usage(order: &[&'static str]) -> Vec<(&'static str, usize)> {
+    with_limiter(|l| order.iter().map(|p| (*p, l.used(p, now_secs()))).collect())
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

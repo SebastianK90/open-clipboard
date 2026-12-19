@@ -129,6 +129,8 @@ pub struct App {
     gif_key: Option<Result<gifs::Keys, String>>,
     /// Provider whose GIFs are shown (differs from the chosen one after a failover).
     gif_source: Option<&'static str>,
+    /// Requests used per provider in the rate-limit window, shown in the GIF tab.
+    gif_usage: Vec<(&'static str, usize)>,
     gif_terms: Vec<String>,
     gif_list: Vec<Gif>,
     gif_status: Option<String>,
@@ -162,6 +164,7 @@ pub fn boot(cfg: Config) -> (App, Task<Message>) {
         gif_stored: Default::default(),
         gif_key: None,
         gif_source: None,
+        gif_usage: Vec::new(),
         gif_terms: Vec::new(),
         gif_list: Vec::new(),
         gif_status: None,
@@ -299,6 +302,11 @@ fn history_view_items(app: &App) -> Vec<&history::Item> {
 }
 
 impl App {
+    fn gif_refresh_usage(&mut self) {
+        let order: Vec<_> = self.gif_key.as_ref().and_then(|k| k.as_ref().ok()).map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
+        self.gif_usage = gifs::usage(&order);
+    }
+
     /// Provider whose attribution and search placeholder are shown: the one that answered last.
     fn gif_shown(&self) -> &'static str {
         self.gif_source.unwrap_or(GIF_PROVIDERS[self.gif_index()].0)
@@ -723,6 +731,7 @@ impl App {
             }
             Message::GifTerms(v) => {
                 self.gif_terms = v;
+                self.gif_refresh_usage();
                 Task::none()
             }
             Message::GifSearch(generation) if generation == self.gif_gen => self.gif_fetch(),
@@ -736,6 +745,7 @@ impl App {
                     }
                     Err(e) => self.gif_status = Some(e),
                 }
+                self.gif_refresh_usage();
                 self.gif_load_anims()
             }
             Message::GifList(..) => Task::none(),
@@ -1189,6 +1199,10 @@ impl App {
         let head = row![text(title).size(14), iced::widget::space::horizontal(), text(if self.gif_shown() == "klipy" { t("Unterstützt von KLIPY", "Powered by KLIPY") } else { t("Unterstützt von GIPHY", "Powered by GIPHY") }).size(11).style(faint)]
             .align_y(Alignment::Center)
             .padding(iced::Padding { top: 6.0, right: 18.0, bottom: 6.0, left: 16.0 });
+        // Requests used in the rate-limit window, e.g. "GIPHY 3/100 · KLIPY 0/100 (60 min)".
+        let usage = self.gif_usage.iter().map(|(p, n)| format!("{} {n}/{}", GIF_PROVIDERS.iter().find(|g| g.0 == *p).map_or(*p, |g| g.1), gifs::MAX_PER_WINDOW)).collect::<Vec<_>>().join(" · ");
+        let head = column![head]
+            .push((!usage.is_empty()).then(|| container(text(format!("{usage} ({} {})", self.cfg.gif_rate_window_min, t("Min.", "min"))).size(10).style(faint)).padding(iced::Padding { top: -4.0, right: 18.0, bottom: 4.0, left: 16.0 })));
         if let Some(s) = &self.gif_status {
             return column![head, centered(s)].into();
         }
