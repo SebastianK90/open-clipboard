@@ -621,15 +621,17 @@ impl App {
             }
             Message::Key(key, mods, captured) => self.on_key(key, mods, captured),
             Message::Query(q) => {
+                // Keeps typing in the box after the X button cleared it.
+                let refocus = if q.is_empty() { operation::focus(SEARCH) } else { Task::none() };
                 self.query = q;
                 self.selected = 0;
                 if self.tab != Tab::Gif {
-                    return Task::none();
+                    return refocus;
                 }
                 // Search once typing pauses.
                 self.gif_gen += 1;
                 let generation = self.gif_gen;
-                Task::future(tokio::time::sleep(std::time::Duration::from_millis(400))).map(move |_| Message::GifSearch(generation))
+                refocus.chain(Task::future(tokio::time::sleep(std::time::Duration::from_millis(400))).map(move |_| Message::GifSearch(generation)))
             }
             Message::Tab(t) => {
                 self.tab = t;
@@ -1703,7 +1705,12 @@ fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> 
         st
     });
     let accent = |t: &Theme| t.palette().primary;
-    container(row![svg_icon(ICON_SEARCH, 15.0), input].spacing(6).align_y(Alignment::Center))
+    // Like Win+.: an X on the right clears the search once there is text.
+    let clear = (!value.is_empty()).then(|| {
+        let b = button(svg_icon(ICON_CLOSE, 12.0)).padding(5).style(button::text).on_press(Message::Query(String::new()));
+        with_tip(b, t("Suche löschen", "Clear search"), iced::widget::tooltip::Position::Bottom)
+    });
+    container(row![svg_icon(ICON_SEARCH, 15.0), input].push(clear).spacing(6).align_y(Alignment::Center))
         .padding([0, 10])
         .style(move |t: &Theme| {
             let p = t.extended_palette();
