@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.49"
+version = "0.1.50"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
@@ -32,7 +32,7 @@ global-hotkey = "0.11"
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "global_shortcuts"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "global_shortcuts", "clipboard"] }
 evdev = "0.13"
 libc = "0.2"
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
