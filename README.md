@@ -1,6 +1,6 @@
 # open-clipboard
 
-A fast, lightweight clipboard history (**Win+V** / **Meta+V**) and emoji picker (**Win+.** / **Meta+.**) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
+A fast, lightweight clipboard history (**Ctrl+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Ctrl+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
 
 Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **6 languages** (English, German, Czech, French, Italian, and Japanese).
 
@@ -82,7 +82,7 @@ Inside the panel:
 
 Open Settings in any of three ways:
 1. **Tray icon → Settings**
-2. Click the **gear icon (`⚙`)** on the far right of the main clipboard tab bar *(shown in the `Win+V` / `Meta+V` view, hidden in the `Win+.` / `Meta+.` emoji picker)*
+2. Click the **gear icon (`⚙`)** on the far right of the main clipboard tab bar *(shown in the main clipboard view, hidden in the emoji-only picker)*
 3. Run `open-clipboard settings`
 
 | Section | Options |
@@ -112,7 +112,7 @@ Download the latest release from the [Releases page](https://github.com/Sebastia
 
 ### Windows
 
-1. Run `open-clipboard.exe`. It automatically takes over `Win+V` and `Win+.` while running.
+1. Run `open-clipboard.exe`. Default shortcuts are **`Ctrl+Alt+V`** (clipboard history) and **`Ctrl+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to `Win+V` / `Win+.` (or any other combination) anytime in **Settings → Shortcuts**.
 2. *(Optional)* Enable autostart:
    ```cmd
    open-clipboard.exe autostart on
