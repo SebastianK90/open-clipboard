@@ -1527,7 +1527,7 @@ impl App {
             },
             #[cfg(not(windows))]
             Kind::Emoji => (emoji_text(s).size(28).into(), 52.0, false),
-            Kind::Kaomoji => (text(s).size(13).into(), 32.0, true),
+            Kind::Kaomoji => (kaomoji_text(s), 32.0, true),
             Kind::Symbol => (text(s).size(17).into(), 44.0, true),
         };
         let b = button(container(label).center(Length::Fill))
@@ -1788,34 +1788,113 @@ fn is_emoji_codepoint(c: char) -> bool {
     )
 }
 
-fn split_emoji_runs(s: &str) -> Vec<(String, bool)> {
-    let mut runs: Vec<(String, bool)> = Vec::new();
-    for ch in s.chars() {
-        let em = is_emoji_codepoint(ch);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpanFont {
+    Default,
+    Emoji,
+    Latin,
+}
+
+fn split_text_runs(s: &str, split_emoji: bool, split_latin_ascii: bool) -> Vec<(String, SpanFont)> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut runs: Vec<(String, SpanFont)> = Vec::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        let keycap_base = matches!(ch, '0'..='9' | '#' | '*')
+            && matches!(chars.get(i + 1), Some('\u{FE0F}' | '\u{20E3}'));
+        let kind = if split_emoji && (is_emoji_codepoint(ch) || keycap_base) {
+            SpanFont::Emoji
+        } else if split_latin_ascii && ch.is_ascii() {
+            SpanFont::Latin
+        } else {
+            SpanFont::Default
+        };
         if let Some((buf, prev)) = runs.last_mut() {
-            if *prev == em {
+            if *prev == kind {
                 buf.push(ch);
                 continue;
             }
         }
-        runs.push((ch.to_string(), em));
+        runs.push((ch.to_string(), kind));
     }
     runs
 }
 
-/// Renders a clipboard text preview using the colour emoji font for emoji runs so monochrome
-/// fallback fonts (DejaVu Sans, Noto Sans Symbols) do not override older Unicode emojis on Linux.
+fn spans_from_runs(runs: Vec<(String, SpanFont)>, emoji_font: Option<&'static str>) -> Vec<iced::widget::text::Span<'static, (), iced::Font>> {
+    let em_font = emoji_font.map(iced::Font::with_name);
+    let latin_font = iced::Font::with_name("Segoe UI");
+    runs.into_iter()
+        .map(|(s, kind)| match kind {
+            SpanFont::Emoji => match em_font {
+                Some(f) => iced::widget::span(s).font(f),
+                None => iced::widget::span(s),
+            },
+            SpanFont::Latin => iced::widget::span(s).font(latin_font),
+            SpanFont::Default => iced::widget::span(s),
+        })
+        .collect()
+}
+
+/// Renders a kaomoji tile. On Windows, isolates ASCII characters onto Segoe UI so CJK fallback
+/// fonts (MS Gothic / Yu Gothic) do not render `\` as a Yen sign (`¥`) or distort ASCII punctuation.
+fn kaomoji_text(s: &'static str) -> Element<'static, Message> {
+    if cfg!(windows) && !s.is_ascii() && s.bytes().any(|b| b.is_ascii()) {
+        let spans = spans_from_runs(split_text_runs(s, false, true), None);
+        return iced::widget::rich_text(spans).size(13).into();
+    }
+    text(s).size(13).into()
+}
+
+/// Renders a clipboard text preview using the colour emoji font for emoji runs (so monochrome
+/// fallback fonts do not override older Unicode emojis on Linux) and isolating ASCII on Windows
+/// when `\` appears alongside non-ASCII text (preventing Japanese fallback fonts from drawing `¥`).
 fn preview_rich(t: &str) -> Element<'static, Message> {
     let preview = preview_text(t);
-    let Some(emoji_font) = catalog::get().emoji_font.filter(|_| preview.chars().any(is_emoji_codepoint)) else {
+    let emoji_font = catalog::get().emoji_font.filter(|_| preview.chars().any(is_emoji_codepoint));
+    let fix_win_backslash = cfg!(windows) && preview.contains('\\') && !preview.is_ascii();
+    if emoji_font.is_none() && !fix_win_backslash {
         return text(preview).size(13).line_height(1.5).into();
-    };
-    let font = iced::Font::with_name(emoji_font);
-    let spans: Vec<iced::widget::text::Span<'static, (), iced::Font>> = split_emoji_runs(&preview)
-        .into_iter()
-        .map(|(s, em)| if em { iced::widget::span(s).font(font) } else { iced::widget::span(s) })
-        .collect();
+    }
+    let spans = spans_from_runs(split_text_runs(&preview, emoji_font.is_some(), fix_win_backslash), emoji_font);
     iced::widget::rich_text(spans).size(13).line_height(1.5).into()
+}
+
+#[cfg(test)]
+mod text_run_tests {
+    use super::{SpanFont, split_text_runs};
+
+    #[test]
+    fn isolates_ascii_in_shrug_kaomoji() {
+        let runs = split_text_runs("¯\\_(ツ)_/¯", false, true);
+        assert_eq!(
+            runs,
+            vec![
+                ("¯".into(), SpanFont::Default),
+                ("\\_(".into(), SpanFont::Latin),
+                ("ツ".into(), SpanFont::Default),
+                (")_/".into(), SpanFont::Latin),
+                ("¯".into(), SpanFont::Default),
+            ]
+        );
+    }
+
+    #[test]
+    fn preserves_keycap_and_regular_emojis_alongside_kaomoji() {
+        let runs = split_text_runs("1\u{FE0F}\u{20E3} ¯\\_(ツ)_/¯ 😀", true, true);
+        assert_eq!(
+            runs,
+            vec![
+                ("1\u{FE0F}\u{20E3}".into(), SpanFont::Emoji),
+                (" ".into(), SpanFont::Latin),
+                ("¯".into(), SpanFont::Default),
+                ("\\_(".into(), SpanFont::Latin),
+                ("ツ".into(), SpanFont::Default),
+                (")_/".into(), SpanFont::Latin),
+                ("¯".into(), SpanFont::Default),
+                (" ".into(), SpanFont::Latin),
+                ("😀".into(), SpanFont::Emoji),
+            ]
+        );
+    }
 }
 
 fn preview_text(t: &str) -> String {
