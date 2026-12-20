@@ -253,8 +253,8 @@ mod tests {
         assert_eq!(c.to_string(), "Super+Period");
         assert_eq!(c.to_xdg(), "LOGO+period");
         assert_eq!(Combo::parse("Ctrl+Shift+v").unwrap().to_string(), "Ctrl+Shift+V");
-        assert_eq!(Combo::parse("Ctrl+Alt+V").unwrap().to_string(), "Ctrl+Alt+V");
-        assert_eq!(Combo::parse("Ctrl+Alt+Period").unwrap().to_string(), "Ctrl+Alt+Period");
+        assert_eq!(Combo::parse("Super+Alt+V").unwrap().to_string(), "Alt+Super+V");
+        assert_eq!(Combo::parse("Super+Alt+Period").unwrap().to_string(), "Alt+Super+Period");
         assert!(Combo::parse("Ctrl+").is_none());
         assert!(Combo::parse("V+B").is_none());
         assert!(Combo::parse("Ctrl+ä").is_none());
