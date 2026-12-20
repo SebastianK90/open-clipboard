@@ -112,7 +112,7 @@ Download the latest release from the [Releases page](https://github.com/Sebastia
 
 ### Windows
 
-1. Run `open-clipboard.exe`. Default shortcuts are **`Ctrl+Alt+V`** (clipboard history) and **`Ctrl+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to `Win+V` / `Win+.` (or any other combination) anytime in **Settings → Shortcuts**.
+1. Run `open-clipboard.exe`. Default shortcuts are **`Ctrl+Alt+V`** (clipboard history) and **`Ctrl+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to any other combination anytime in **Settings → Shortcuts**.
 2. *(Optional)* Enable autostart:
    ```cmd
    open-clipboard.exe autostart on
