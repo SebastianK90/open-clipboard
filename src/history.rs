@@ -64,11 +64,19 @@ impl History {
             return false;
         }
         let hash = content.hash64();
-        if let Some(pos) = self.items.iter().position(|i| i.hash == hash && i.content == content) {
-            if pos == 0 {
+        let same = |a: &Content, b: &Content| match (a, b) {
+            (Content::Text { text: a, .. }, Content::Text { text: b, .. }) => a == b,
+            _ => a == b,
+        };
+        if let Some(pos) = self.items.iter().position(|i| i.hash == hash && same(&i.content, &content)) {
+            if pos == 0 && self.items[0].content == content {
                 return false;
             }
             let mut item = self.items.remove(pos);
+            // Keep newer HTML formatting if re-copied with HTML; preserve existing HTML if re-copied plain.
+            if let (Content::Text { html: old_html, .. }, Content::Text { text, html: new_html }) = (&item.content, content) {
+                item.content = Content::Text { text, html: new_html.or_else(|| old_html.clone()) };
+            }
             item.time = now();
             self.items.insert(0, item);
             return true;
@@ -117,7 +125,7 @@ impl History {
     pub fn load(keep_unpinned: bool) -> Self {
         let mut h: History = std::fs::read(Self::path())
             .ok()
-            .and_then(|b| unprotect(b))
+            .and_then(unprotect)
             .and_then(|b| postcard::from_bytes(&b).ok())
             .unwrap_or_default();
         if !keep_unpinned {
@@ -145,11 +153,15 @@ impl History {
 const DPAPI_MAGIC: &[u8; 4] = b"OCDP";
 
 #[cfg(windows)]
-fn protect(plain: Vec<u8>) -> Vec<u8> {
+fn protect(plain: Vec<u8>) -> Option<Vec<u8>> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
-    if plain.is_empty() || plain.len() > u32::MAX as usize {
-        return plain;
+    if plain.is_empty() {
+        return Some(plain);
+    }
+    if plain.len() > u32::MAX as usize {
+        eprintln!("open-clipboard: history too large for DPAPI encryption, skipping save");
+        return None;
     }
     let input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
@@ -157,7 +169,8 @@ fn protect(plain: Vec<u8>) -> Vec<u8> {
         CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) != 0
     };
     if !ok || output.pbData.is_null() {
-        return plain;
+        eprintln!("open-clipboard: DPAPI CryptProtectData failed, refusing to save plaintext history");
+        return None;
     }
     let mut out = Vec::with_capacity(DPAPI_MAGIC.len() + output.cbData as usize);
     out.extend_from_slice(DPAPI_MAGIC);
@@ -165,12 +178,12 @@ fn protect(plain: Vec<u8>) -> Vec<u8> {
         out.extend_from_slice(std::slice::from_raw_parts(output.pbData, output.cbData as usize));
         LocalFree(output.pbData.cast());
     }
-    out
+    Some(out)
 }
 
 #[cfg(not(windows))]
-fn protect(plain: Vec<u8>) -> Vec<u8> {
-    plain
+fn protect(plain: Vec<u8>) -> Option<Vec<u8>> {
+    Some(plain)
 }
 
 #[cfg(windows)]
@@ -245,13 +258,8 @@ pub fn flush() {
 }
 
 pub fn write_atomic(bytes: Vec<u8>) {
-    let path = History::path();
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, protect(bytes)).is_ok() {
-        // Owner-only: the history can hold anything that was copied (also older files written 0644).
-        #[cfg(unix)]
-        let _ = std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600));
-        let _ = std::fs::rename(&tmp, &path);
+    if let Some(data) = protect(bytes) {
+        let _ = crate::config::write_atomic(&History::path(), &data, true);
     }
 }
 
@@ -270,12 +278,16 @@ mod tests {
         assert!(!h.add(t("b"), 2)); // already on top
         assert!(h.add(t("a"), 2)); // moves to top
         assert_eq!(h.items[0].content, t("a"));
+        // Same text copied with HTML upgrades in place instead of creating a duplicate card.
+        assert!(h.add(Content::Text { text: "a".into(), html: Some("<b>a</b>".into()) }, 2));
+        assert_eq!(h.items.len(), 2);
+        assert_eq!(h.items[0].content, Content::Text { text: "a".into(), html: Some("<b>a</b>".into()) });
         let a = h.items[0].id;
         h.toggle_pin(a);
         h.add(t("c"), 2);
         h.add(t("d"), 2); // b falls off, pinned a stays
         let texts: Vec<_> = h.items.iter().map(|i| i.content.clone()).collect();
-        assert_eq!(texts, vec![t("d"), t("c"), t("a")]);
+        assert_eq!(texts, vec![t("d"), t("c"), Content::Text { text: "a".into(), html: Some("<b>a</b>".into()) }]);
         h.clear_unpinned();
         assert_eq!(h.items.len(), 1);
         assert!(!h.add(t("   "), 2));

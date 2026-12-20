@@ -44,7 +44,10 @@ impl Combo {
         (!c.key.is_empty()).then_some(c)
     }
 
-    pub fn to_string(&self) -> String {
+}
+
+impl std::fmt::Display for Combo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut parts = Vec::new();
         if self.ctrl {
             parts.push("Ctrl");
@@ -59,8 +62,11 @@ impl Combo {
             parts.push("Super");
         }
         parts.push(&self.key);
-        parts.join("+")
+        f.write_str(&parts.join("+"))
     }
+}
+
+impl Combo {
 
     /// XDG shortcuts spec format, e.g. "LOGO+period".
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -119,6 +125,8 @@ mod imp {
 
     static BINDINGS: RwLock<Vec<Vk>> = RwLock::new(Vec::new());
     static INSTALL: Once = Once::new();
+    /// Prevents key auto-repeat from toggling the panel open and closed while held down.
+    static HELD_VK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     fn vk(key: &str) -> Option<u32> {
         let b = key.as_bytes();
@@ -142,10 +150,13 @@ mod imp {
     }
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        use std::sync::atomic::Ordering;
         unsafe {
-            if code == HC_ACTION as i32 && (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) {
+            if code == HC_ACTION as i32 {
                 let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-                if kb.flags & LLKHF_INJECTED == 0 {
+                if (wparam == WM_KEYUP as usize || wparam == WM_SYSKEYUP as usize) && kb.vkCode != 0 {
+                    let _ = HELD_VK.compare_exchange(kb.vkCode, 0, Ordering::Relaxed, Ordering::Relaxed);
+                } else if (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) && kb.flags & LLKHF_INJECTED == 0 {
                     let down = |k: VIRTUAL_KEY| GetAsyncKeyState(k as i32) as u16 & 0x8000 != 0;
                     let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
                     let win = down(VK_LWIN) || down(VK_RWIN);
@@ -153,6 +164,9 @@ mod imp {
                         b.vk == kb.vkCode && b.ctrl == ctrl && b.alt == alt && b.shift == shift && b.win == win
                     }).map(|b| b.panel);
                     if let Some(panel) = hit {
+                        if HELD_VK.swap(kb.vkCode, Ordering::Relaxed) == kb.vkCode {
+                            return 1;
+                        }
                         if win {
                             // A lone Win key-up would open the Start menu; a dummy key cancels that.
                             let mut inputs: [INPUT; 2] = std::mem::zeroed();
@@ -209,10 +223,10 @@ mod imp {
         FORWARD.call_once(|| {
             std::thread::spawn(|| {
                 while let Ok(ev) = GlobalHotKeyEvent::receiver().recv() {
-                    if ev.state == HotKeyState::Pressed {
-                        if let Some((_, p)) = IDS.lock().unwrap().iter().find(|(id, _)| *id == ev.id) {
-                            events::send(AppEvent::Toggle(*p));
-                        }
+                    if ev.state == HotKeyState::Pressed
+                        && let Some((_, p)) = IDS.lock().unwrap().iter().find(|(id, _)| *id == ev.id)
+                    {
+                        events::send(AppEvent::Toggle(*p));
                     }
                 }
             });
@@ -234,9 +248,9 @@ mod imp {
                             ids.push((hk.id(), panel));
                             registered.push(hk);
                         }
-                        Err(e) => errors.push(format!("{}: {e}", c.to_string())),
+                        Err(e) => errors.push(format!("{c}: {e}")),
                     },
-                    Err(e) => errors.push(format!("{}: {e}", c.to_string())),
+                    Err(e) => errors.push(format!("{c}: {e}")),
                 }
             }
             if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }

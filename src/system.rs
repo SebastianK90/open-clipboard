@@ -47,11 +47,11 @@ fn from_kdeglobals(ini: &str) -> Look {
         for line in ini.lines().map(str::trim) {
             if line.starts_with('[') {
                 inside = line == format!("[{section}]");
-            } else if inside {
-                if let Some(v) = line.strip_prefix(key).and_then(|r| r.trim_start().strip_prefix('=')) {
-                    let c: Vec<u8> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-                    return (c.len() >= 3).then(|| Color::from_rgb8(c[0], c[1], c[2]));
-                }
+            } else if inside
+                && let Some(v) = line.strip_prefix(key).and_then(|r| r.trim_start().strip_prefix('='))
+            {
+                let c: Vec<u8> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                return (c.len() >= 3).then(|| Color::from_rgb8(c[0], c[1], c[2]));
             }
         }
         None

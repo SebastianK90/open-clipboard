@@ -55,13 +55,25 @@ fn base(provider: &str) -> String {
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
     A.get_or_init(|| {
-        let c = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false);
+        let c = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .https_only(!cfg!(test))
+            .max_redirects(3)
+            .http_status_as_error(false);
         // Windows: the system TLS (SChannel) and its certificate store keep the exe small.
         // Without PlatformVerifier ureq expects its own roots and every request fails.
         #[cfg(windows)]
         let c = c.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
         c.build().into()
     })
+}
+
+fn redact_secret(msg: String, secret: &str) -> String {
+    let secret = secret.trim();
+    if secret.is_empty() {
+        return msg;
+    }
+    msg.replace(secret, "[redacted]")
 }
 
 fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, String> {
@@ -218,7 +230,7 @@ impl Limiter {
     fn used(&mut self, p: &str, now: u64) -> usize {
         let (max, window) = self.limit(p);
         let v = self.calls.entry(p.to_string()).or_default();
-        v.retain(|t| now < t + window);
+        v.retain(|t| now < t.saturating_add(window));
         if self.blocked.get(p).is_some_and(|until| now < *until) { max } else { v.len() }
     }
 
@@ -229,7 +241,7 @@ impl Limiter {
         let mut v: Vec<u64> = self.calls.get(p).cloned().unwrap_or_default();
         v.sort_unstable();
         // Free once all but max-1 of the requests have left the window.
-        let full = if v.len() >= max { (v[v.len() - max] + window).saturating_sub(now) } else { 0 };
+        let full = if v.len() >= max { v[v.len() - max].saturating_add(window).saturating_sub(now) } else { 0 };
         blocked.max(full)
     }
 
@@ -259,7 +271,7 @@ impl Limiter {
     pub fn too_many(&mut self, p: &str, now: u64) {
         let window = self.limit(p).1;
         eprintln!("open-clipboard: {} answered HTTP 429, treating it as exhausted for {window}s", name(p));
-        self.blocked.insert(p.to_string(), now + window);
+        self.blocked.insert(p.to_string(), now.saturating_add(window));
     }
 }
 
@@ -273,7 +285,7 @@ fn with_limiter<T>(f: impl FnOnce(&mut Limiter) -> T) -> T {
     let l = g.get_or_insert_with(|| std::fs::read(limiter_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
     l.rates = RATES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let out = f(l);
-    let _ = std::fs::write(limiter_path(), serde_json::to_vec(&*l).unwrap_or_default());
+    let _ = crate::config::write_atomic(&limiter_path(), &serde_json::to_vec(&*l).unwrap_or_default(), true);
     out
 }
 
@@ -301,13 +313,23 @@ fn routed<T>(keys: &Keys, mut call: impl FnMut(&'static str, &str) -> Result<T, 
         match call(p, key) {
             Ok(v) => return Ok((p, v)),
             Err((429, _)) => with_limiter(|l| l.too_many(p, now_secs())),
-            Err((_, e)) => return Err(e),
+            Err((_, e)) => return Err(redact_secret(e, key)),
         }
     }
 }
 
+/// Restricts GIF preview/download URLs to HTTPS on GIPHY and KLIPY hosts (guards against SSRF).
 fn is_safe_url(u: &str) -> bool {
-    u.starts_with("https://")
+    let Some(rest) = u.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+    let host = authority.to_ascii_lowercase();
+    matches!(host.as_str(), "giphy.com" | "klipy.com" | "klipy.co")
+        || host.ends_with(".giphy.com")
+        || host.ends_with(".klipy.com")
+        || host.ends_with(".klipy.co")
 }
 
 fn http_url(x: &serde_json::Value) -> Option<String> {
@@ -406,10 +428,13 @@ pub async fn download(gif: Gif) -> Result<(PathBuf, Arc<[u8]>), String> {
     }
     blocking(move || {
         let bytes: Arc<[u8]> = fetch(agent().get(&gif.full))?.into();
+        if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+            return Err("invalid GIF data".into());
+        }
         let dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("open-clipboard").join("gifs");
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join(format!("{safe_id}.gif"));
-        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        crate::config::write_atomic(&path, &bytes, false).map_err(|e| e.to_string())?;
         prune_cache(&dir, 40);
         Ok((path, bytes))
     })
@@ -429,7 +454,7 @@ fn prune_cache(dir: &std::path::Path, max: usize) {
     if files.len() <= max {
         return;
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, p) in files.into_iter().skip(max) {
         let _ = std::fs::remove_file(p);
     }
@@ -442,9 +467,10 @@ mod tests {
         let body = br#"{"data":[
             {"id":"abc12","images":{"fixed_width_small":{"url":"https://media.giphy.com/a/100.gif","width":"100","height":"56"},
              "downsized":{"url":"https://media.giphy.com/a/giphy-downsized.gif"},"original":{"url":"https://media.giphy.com/a/giphy.gif"}}},
-            {"id":"../evil","images":{"fixed_width":{"url":"https://x/y.gif","width":"200","height":"100"},"original":{"url":"https://x/o.gif"}}},
+            {"id":"../evil","images":{"fixed_width":{"url":"https://media2.giphy.com/y.gif","width":"200","height":"100"},"original":{"url":"https://media2.giphy.com/o.gif"}}},
             {"id":"bad","images":{"fixed_width_small":{"url":"file:///etc/passwd","width":"1","height":"1"}}},
-            {"id":"plainhttp","images":{"fixed_width_small":{"url":"http://example.com/a.gif","width":"1","height":"1"},"original":{"url":"http://example.com/b.gif"}}}
+            {"id":"ssrf","images":{"fixed_width_small":{"url":"https://127.0.0.1/a.gif","width":"1","height":"1"},"original":{"url":"https://giphy.com@evil.test/b.gif"}}},
+            {"id":"plainhttp","images":{"fixed_width_small":{"url":"http://media.giphy.com/a.gif","width":"1","height":"1"},"original":{"url":"http://media.giphy.com/b.gif"}}}
         ],"meta":{"status":200}}"#;
         let g = super::parse_gifs(body).unwrap();
         assert_eq!(g.len(), 2);
@@ -452,6 +478,9 @@ mod tests {
         assert!(g[0].full.ends_with("downsized.gif"));
         assert_eq!(g[1].id, "evil");
         assert!(g[1].full.ends_with("o.gif"));
+        assert!(!super::is_safe_url("https://evil.example/giphy.com/a.gif"));
+        assert!(!super::is_safe_url("https://media.giphy.com:8443/a.gif"));
+        assert_eq!(super::redact_secret("failed https://api.klipy.com/api/v1/SECRET123/gifs".into(), "SECRET123"), "failed https://api.klipy.com/api/v1/[redacted]/gifs");
     }
 
     use super::{Limiter, Rate};

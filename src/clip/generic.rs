@@ -10,15 +10,18 @@ static SETTER: OnceLock<Sender<Put>> = OnceLock::new();
 
 struct Handler(Clipboard);
 
+const MAX_BYTES: usize = 64 << 20;
+const MAX_IMAGE_DIM: usize = 8192;
+
 impl ClipboardHandler for Handler {
     fn on_clipboard_change(&mut self) -> CallbackResult {
         if excluded() {
             return CallbackResult::Next;
         }
-        if let Some(c) = read(&mut self.0) {
-            if !super::take_ignored(c.hash64()) {
-                events::send(AppEvent::Clipboard(c));
-            }
+        if let Some(c) = read(&mut self.0)
+            && !super::take_ignored(c.hash64())
+        {
+            events::send(AppEvent::Clipboard(c));
         }
         CallbackResult::Next
     }
@@ -31,10 +34,16 @@ impl ClipboardHandler for Handler {
 
 fn read(cb: &mut Clipboard) -> Option<Content> {
     if let Ok(text) = cb.get_text() {
-        let html = cb.get().html().ok();
+        if text.len() > MAX_BYTES {
+            return None;
+        }
+        let html = cb.get().html().ok().filter(|h| h.len() <= MAX_BYTES);
         return Some(Content::Text { text, html });
     }
     let img = cb.get_image().ok()?;
+    if img.width == 0 || img.height == 0 || img.width > MAX_IMAGE_DIM || img.height > MAX_IMAGE_DIM || img.bytes.len() > MAX_BYTES * 2 {
+        return None;
+    }
     super::rgba_to_content(img.width as u32, img.height as u32, &img.bytes)
 }
 
@@ -154,8 +163,8 @@ pub fn start() {
                 let r = match c {
                     Content::Text { text, html: Some(html) } => cb.set_html(html, Some(text)),
                     Content::Text { text, html: None } => cb.set_text(text),
-                    Content::Image { png, .. } => match image::load_from_memory(&png) {
-                        Ok(img) => {
+                    Content::Image { png, .. } => match super::decode_image_bounded(&png) {
+                        Some(img) => {
                             let img = img.into_rgba8();
                             cb.set_image(arboard::ImageData {
                                 width: img.width() as usize,
@@ -163,7 +172,7 @@ pub fn start() {
                                 bytes: img.into_raw().into(),
                             })
                         }
-                        Err(_) => continue,
+                        None => continue,
                     },
                 };
                 if let Err(e) = r {
