@@ -1,41 +1,125 @@
 # open-clipboard
 
-Clipboard history (like **Win+V**) and an emoji panel (like **Win+.**) written in Rust, for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11). The panel follows the look of the Windows 11 "Emoji and more" panel. The UI is available in English, German, Czech, French, Italian and Japanese (follows the system language, switchable in settings).
+A fast, lightweight clipboard history (**Win+V** / **Meta+V**) and emoji picker (**Win+.** / **Meta+.**) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
+
+Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **6 languages** (English, German, Czech, French, Italian, and Japanese).
+
+---
+
+## Table of Contents
+
+- [Features](#features)
+- [Keyboard Shortcuts](#keyboard-shortcuts)
+- [System Tray](#system-tray)
+- [Settings](#settings)
+- [GIFs (GIPHY & KLIPY)](#gifs-giphy--klipy)
+- [Installation & Quick Start](#installation--quick-start)
+- [Wayland — How It Works](#wayland--how-it-works)
+- [CLI Commands & File Locations](#cli-commands--file-locations)
+- [Security](#security)
+- [Building from Source](#building-from-source)
+- [Credits](#credits)
+
+---
 
 ## Features
 
-- **History**: text (including HTML formatting) and images; duplicates move to the top; search; pin (📌 survives "Clear all" and restarts; unpinned entries are kept across restarts only if you enable it in the settings); delete; "Paste as text" via the `…` menu on each entry.
-- **Emoji panel** on its own shortcut, with tabs like Windows: Home, Emoji (the six Win+. categories with their emoji in the order of the Windows panel, the emoji name as tooltip), GIF, Kaomoji `;-)`, Symbols `Ω` and Clipboard.
-- **Type to search**: one search finds emoji, kaomoji and symbols at once (`heart`, `cat`, `party`, `euro`, `arrow` …).
-- **Recently used** first, **skin tones** (six).
-- Picks are **typed straight into the app you were using**; when inserting emoji **your clipboard is left as it was** (it is restored afterwards).
-- Emoji your font can't draw are **hidden** (no empty boxes).
-- **Pick several in a row**: Shift+click, right-click or Shift+Enter collects; click/Enter inserts everything.
-- **Resizable** panel (grip ◢ bottom right, size is remembered), drag it by the title row.
-- Follows the system: **light/dark mode and accent colour** from Windows or KDE Plasma (`kdeglobals`).
-- Clipboard history and emoji panel can each be **turned off**; **pick your own shortcuts** (tray icon → Settings → "Change", then press the combination).
-- Password managers are respected (KeePass & co. mark secrets; they never enter the history).
-- **Tray icon** (Windows notification area, KDE system tray): click to open the history; menu with clipboard, emoji, settings, quit and the version.
-- **GIFs** from GIPHY or KLIPY (see below).
-- **Six UI languages**: English, German, Czech, French, Italian and Japanese. "Auto" follows the system language; change it under Settings → Language.
+### Clipboard History
+- Stores **text** (including HTML formatting) and **images**; duplicate copies move back to the top.
+- **Pin** important entries (`📌`) so they survive *"Clear all"* and restarts. Unpinned entries stay in memory only unless you enable persistence in Settings.
+- **Search**, **delete**, or **"Paste as plain text"** via the `…` menu on each item.
+- **Password manager aware**: secrets marked by KeePass, Bitwarden, etc. are never recorded.
 
-Keyboard in the panel: arrows select, Enter pastes, Shift+Enter collects / pastes as plain text, Del deletes (with empty search), Ctrl+P pins, Tab switches tabs, Esc closes.
+### Emoji, GIF, Kaomoji & Symbols Panel
+- Six tabs matching Windows 11: **Home**, **Emoji**, **GIF**, **Kaomoji** `;-)`, **Symbols** `Ω`, and **Clipboard**.
+- **Unified search** across emoji, kaomoji, and symbols (`heart`, `cat`, `party`, `euro`, `arrow`, …) with localized tooltips.
+- **Recently used** section, **6 skin tones**, and **remembers your last tab, category, and scroll position** when reopened.
+- **Missing glyphs hidden** automatically (no empty tofu boxes).
+- **Flags on Windows & Linux**: includes a bundled Noto Color Emoji flag atlas on Windows so flags display cleanly inside the picker. *(Note: Windows' system font Segoe UI Emoji omits country flags, so apps like Notepad or Notepad++ display two-letter country codes like `DE`, while apps with their own emoji sets such as Discord, Slack, Telegram, WhatsApp, or Firefox render the full flag.)*
 
-## GIFs (GIPHY and KLIPY)
+### Smart Insertion & Look-and-Feel
+- **Auto-paste** types picks directly into the previously focused app and **restores your original clipboard** after inserting an emoji.
+- **Multi-pick**: `Shift+Click`, right-click, or `Shift+Enter` collects multiple items; a normal click or `Enter` inserts them all at once.
+- **Resizable & movable**: drag the title bar to move or the bottom-right corner (`◢`) to resize; window size (and position on KDE/X11/Windows) is remembered.
+- **System-native theme**: follows light/dark mode and accent color from Windows or KDE Plasma (`kdeglobals`).
 
-The third tab of the emoji panel shows GIFs like Win+.: trending GIFs, the four "trending now" search terms, a search box and your recently used GIFs. A picked GIF is downloaded to the cache folder and pasted as a file (Wayland also offers it as `image/gif`). Search results and trending terms follow the UI language.
+---
 
-- **API keys**: both providers need your own free key, from [developers.giphy.com](https://developers.giphy.com/) or [partner.klipy.com](https://partner.klipy.com/api-keys). Under Settings → GIFs pick the provider, paste the key and press "Save"; "Delete" removes it again. Keys go to the system credential store (Windows Credential Manager; Secret Service on Linux, i.e. KWallet or GNOME Keyring), never into `config.json`. Without a key the tab links to the settings.
-- **Provider**: the one picked in the settings is asked first. The tab shows "Powered by GIPHY" or "Powered by KLIPY" for whichever answered; with KLIPY the search box reads "Search KLIPY", as KLIPY requires.
-- **Rate limits per provider**: "Max. requests" and "Time window" (minutes) are free number fields under Settings → GIFs and apply to the provider picked above them (default 100 requests per 60 minutes, stored as `gif_rates` in `config.json`). The window is rolling and survives restarts (`gif_rate_limits.json`). The GIF tab shows the current use, e.g. `GIPHY 5/100 (60 min) · KLIPY 0/50 (30 min)`.
-- **Failover**: when the chosen provider is used up or answers HTTP 429, the panel switches to the other one if it has a key and quota left, and goes back once the window frees up. If both are used up, it says when the next request is possible. Switches are logged to stderr.
+## Keyboard Shortcuts
 
-## Windows
+Inside the panel:
 
-Run `open-clipboard.exe`. It takes over Win+V and Win+. (the built-in Windows panel no longer opens while open-clipboard is running).
-Autostart: `open-clipboard.exe autostart on` (`off` to remove).
+| Key | Action |
+| --- | --- |
+| `↑` `↓` `←` `→` | Navigate items |
+| `Enter` | Insert / paste selected item |
+| `Shift+Enter` | Collect multiple items (emoji) / Paste as plain text (clipboard) |
+| `Ctrl+P` | Pin or unpin selected clipboard entry |
+| `Del` | Delete selected clipboard entry (when search box is empty) |
+| `Tab` | Switch tabs |
+| `Esc` | Close panel |
 
-## Linux / CachyOS with KDE Plasma (AppImage)
+---
+
+## System Tray
+
+`open-clipboard` runs quietly in the background and lives in your system tray (Windows notification area or Linux StatusNotifierItem on KDE Plasma / GNOME with AppIndicator extension).
+
+- **First-run notice**: the very first time you launch `open-clipboard`, a centered welcome dialog lets you know it runs in the background and can be reached via the tray icon.
+- **Left-click** on the tray icon opens the clipboard history.
+- **Right-click** opens the tray menu:
+  - Current version (`open-clipboard x.y.z`)
+  - **Open clipboard**
+  - **Open emoji**
+  - **Settings**
+  - **Quit**
+
+*(On minimal Linux desktops without a tray host, the app continues working normally via global shortcuts and CLI commands.)*
+
+---
+
+## Settings
+
+Open Settings in any of three ways:
+1. **Tray icon → Settings**
+2. Click the **gear icon (`⚙`)** on the far right of the main clipboard tab bar *(shown in the `Win+V` / `Meta+V` view, hidden in the `Win+.` / `Meta+.` emoji picker)*
+3. Run `open-clipboard settings`
+
+| Section | Options |
+| --- | --- |
+| **Panels** | Enable or disable **Clipboard history** and the **Emoji / Kaomoji / Symbol panel** independently. |
+| **Shortcuts** | Customize both global shortcuts (*Change*, then press your combination). On Wayland, *"Change in system"* opens your desktop's shortcut dialog. |
+| **Paste** | Toggle **Auto-paste** into the previous app, toggle **Reopen panel after inserting** *(off by default)*, choose **Paste keys** (`ctrl+v`, `ctrl+shift+v` for terminals, or `shift+insert`), and on Wayland re-request paste permission if needed. |
+| **History** | Toggle **Keep history after restart** *(off by default; pinned items are always kept)* and set **Max. entries** for unpinned items. |
+| **Appearance** | Choose the UI **Language** (*Auto* follows your system language; supports English, German, Czech, French, Italian, Japanese). Theme and accent color follow the OS automatically. |
+| **GIFs** | Pick the primary provider (**GIPHY** or **KLIPY**), save or delete API keys (stored in your OS keyring), and configure per-provider **Max. requests** and **Time window**. |
+
+---
+
+## GIFs (GIPHY & KLIPY)
+
+The GIF tab shows trending GIFs, four *"Trending now"* search pills, a search bar, and your recently used GIFs. Picking a GIF downloads it to the cache folder and pastes it as a file (on Wayland it is also offered as `image/gif`).
+
+- **API keys**: bring your own free key from [developers.giphy.com](https://developers.giphy.com/) or [partner.klipy.com](https://partner.klipy.com/api-keys). Add it under **Settings → GIFs**. Keys are stored in **Windows Credential Manager** or the Linux **Secret Service** (KWallet / GNOME Keyring) — never in `config.json`.
+- **Rate limits**: configurable per provider (default: `100` requests per `60` minutes, rolling window persisted across restarts). Current usage is shown directly in the GIF tab.
+- **Automatic failover**: if the primary provider hits its rate limit or returns HTTP 429, `open-clipboard` seamlessly switches to the other configured provider until quota is available again.
+
+---
+
+## Installation & Quick Start
+
+Download the latest release from the [Releases page](https://github.com/SebastianK90/open-clipboard/releases).
+
+### Windows
+
+1. Run `open-clipboard.exe`. It automatically takes over `Win+V` and `Win+.` while running.
+2. *(Optional)* Enable autostart:
+   ```cmd
+   open-clipboard.exe autostart on
+   ```
+   *(Use `autostart off` to remove it.)*
+
+### Linux / KDE Plasma (AppImage)
 
 ```sh
 chmod +x open-clipboard-x86_64.AppImage
@@ -43,53 +127,84 @@ chmod +x open-clipboard-x86_64.AppImage
 ./open-clipboard-x86_64.AppImage &
 ```
 
-On first start Plasma asks twice:
+On the first run under KDE Plasma, you will see two one-time system prompts:
+1. **Global shortcuts** (`Meta+V`, `Meta+.`) — confirm. Since Plasma binds those by default to Klipper and its built-in Emoji Selector, remove the conflicting bindings in *System Settings → Keyboard → Shortcuts* (Klipper *"Show clipboard items at mouse position"* and *"Emoji Selector"*), then click **Settings → Change in system** in `open-clipboard`.
+2. **Input permission ("Control input devices")** — allow and tick **"Don't ask again"** so auto-paste works silently from then on.
 
-1. **Shortcuts** (Meta+V, Meta+.) – confirm. Plasma already uses Meta+V for Klipper and Meta+. for its emoji selector: in *System Settings → Keyboard → Shortcuts* remove the shortcut from Klipper's "Show clipboard items at mouse position" and from "Emoji Selector", then use tray icon → Settings → "Change in system" in open-clipboard.
-2. **"Control input devices"** (for auto-paste) – allow and tick **"Don't ask again"**. After that open-clipboard pastes without asking.
+---
 
-### How Wayland is handled
+## Wayland — How It Works
 
-Wayland lets normal apps neither read other apps' clipboard nor send keystrokes to other windows. open-clipboard therefore uses:
+For security reasons, Wayland does not allow ordinary apps to read another app's clipboard or send keystrokes to other windows. Instead of workarounds, `open-clipboard` uses the standard Wayland desktop interfaces:
 
-- **Reading**: the `ext-data-control` protocol (KWin 6.4+, newer wlroots) or `wlr-data-control` (Hyprland, Sway, older wlroots) – event driven, no polling, no helper processes.
-- **Pasting**: the **RemoteDesktop portal** (xdg-desktop-portal) sends Ctrl+V as keysyms, so it works with any keyboard layout. The one-time permission is kept as a restore token.
-- **Fallback**: a virtual keyboard via `/dev/uinput` if the portal is missing or was denied. Your user needs write access to `/dev/uinput` only. Use a dedicated group, **not** `input`: that group can read every keyboard, so any program of yours could log keystrokes.
+1. **Reading the clipboard** — uses the native Wayland data-control protocol (event-driven, no polling, no background helper scripts).
+2. **Auto-pasting** — uses the desktop's **RemoteDesktop portal** to send `Ctrl+V`. Your desktop asks for permission once; tick *"Don't ask again"* and it is remembered via a restore token.
+3. **Global shortcuts** — uses the desktop's **GlobalShortcuts portal**, so you can manage shortcuts right in your system settings.
+
+<details>
+<summary>Advanced / Fallback options (compositors without portals, <code>/dev/uinput</code>, terminals)</summary>
+
+- **Pre-authorize auto-paste without a dialog (KDE Plasma ≥ 6.3):**
+  ```sh
+  flatpak permission-set kde-authorized remote-desktop io.github.open_clipboard yes
+  ```
+- **Manual shortcuts (if your desktop lacks the GlobalShortcuts portal):**
+  Bind custom desktop shortcuts to `open-clipboard-x86_64.AppImage toggle` and `open-clipboard-x86_64.AppImage emoji`.
+- **Pasting into terminals (e.g. Konsole):**
+  Terminals use `Ctrl+Shift+V` to paste. If you paste into terminals frequently, switch **Paste keys** under **Settings → Paste**.
+- **Fallback virtual keyboard (`/dev/uinput`):**
+  If the RemoteDesktop portal is unavailable or denied, `open-clipboard` can fall back to `/dev/uinput`. Grant write access via a dedicated `uinput` group — **never** add yourself to the `input` group (which can read all physical keystrokes):
   ```sh
   sudo groupadd -f uinput
   echo 'KERNEL=="uinput", GROUP="uinput", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-open-clipboard-uinput.rules
-  sudo usermod -aG uinput $USER   # then log in again
+  sudo usermod -aG uinput $USER   # log out and back in
   ```
-  If you added yourself to `input` for an older version of this README and need it for nothing else, undo that with `sudo gpasswd -d $USER input`.
-- Without the shortcut portal you can add custom shortcuts in KDE that run `…AppImage toggle` and `…AppImage emoji`.
+  If you previously joined the `input` group for an older version and do not need it elsewhere, remove it with `sudo gpasswd -d $USER input`.
 
-Pre-authorize without a dialog (Plasma ≥ 6.3):
-`flatpak permission-set kde-authorized remote-desktop io.github.open_clipboard yes`
+</details>
 
-Terminals (Konsole) paste with Ctrl+Shift+V: change "Paste keys" in the settings (tray icon → Settings) if you mostly paste there.
+---
 
-## Commands
+## CLI Commands & File Locations
 
-```
-open-clipboard            start in the background (if already running: show history)
-open-clipboard toggle     show/hide clipboard history
-open-clipboard emoji      show/hide the emoji panel
-open-clipboard settings   open the settings
-open-clipboard quit       quit
+```text
+open-clipboard                 Start in the background (if already running: show history)
+open-clipboard toggle          Show/hide clipboard history
+open-clipboard emoji           Show/hide the emoji panel
+open-clipboard settings        Open Settings
+open-clipboard quit            Quit the running instance
 open-clipboard autostart on|off
 ```
 
-Settings: `~/.config/open-clipboard/config.json` (Windows: `%APPDATA%\open-clipboard\config.json`), history in `~/.local/share/open-clipboard/`.
+| Purpose | Linux | Windows |
+| --- | --- | --- |
+| Configuration | `~/.config/open-clipboard/config.json` | `%APPDATA%\open-clipboard\config.json` |
+| History & tokens | `~/.local/share/open-clipboard/` | `%APPDATA%\open-clipboard\` |
+| GIF cache | `~/.cache/open-clipboard/gifs/` | `%LOCALAPPDATA%\open-clipboard\gifs\` |
 
-## Building
+---
+
+## Security
+
+Clipboard managers handle sensitive data. `open-clipboard` includes password-manager exclusion, OS credential-store integration, Windows DPAPI history encryption, strict file/socket permissions, HTTPS-only GIF fetching, and bounded media decoding.
+
+See [**SECURITY.md**](SECURITY.md) for the full list of security measures and how to report vulnerabilities.
+
+---
+
+## Building from Source
 
 ```sh
-cargo build --release                 # Linux or Windows natively
-./scripts/build-appimage.sh           # dist/open-clipboard-x86_64.AppImage (needs appimagetool)
-./scripts/build-windows.sh            # dist/open-clipboard.exe cross-compiled (mingw-w64), packed with UPX if installed
-cargo test
+cargo build --release           # Native build (Linux or Windows)
+cargo test                      # Run test suite
+./scripts/build-appimage.sh     # Build dist/open-clipboard-x86_64.AppImage (requires appimagetool)
+./scripts/build-windows.sh      # Cross-compile dist/open-clipboard.exe (requires mingw-w64; uses UPX if installed)
 ```
+
+---
 
 ## Credits
 
-Emoji names: [Unicode CLDR](https://cldr.unicode.org/) annotations, © Unicode, Inc., [Unicode License v3](https://www.unicode.org/license.txt). On Windows the emoji category icons come from the emoji panel's own icon font that ships with Windows (not bundled).
+- **Emoji names & annotations**: [Unicode CLDR](https://cldr.unicode.org/), © Unicode, Inc., licensed under the [Unicode License v3](https://www.unicode.org/license.txt).
+- **Windows flag icons**: derived from [Google Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (Apache License 2.0).
+- **Windows category icons**: rendered from Windows' built-in system icon font (not bundled).
