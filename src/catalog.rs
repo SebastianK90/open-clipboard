@@ -61,8 +61,15 @@ pub const SEARCH_ONLY: usize = usize::MAX - 1;
 /// blocks separated by blank lines, matching EMOJI_GROUPS.
 const EMOJI_ORDER: &str = include_str!("emoji_order.txt");
 
-pub const SYMBOL_GROUPS: [(&str, &str); 7] =
-    [("Satzzeichen", "Punctuation"), ("Währung", "Currency"), ("Pfeile", "Arrows"), ("Mathe", "Math"), ("Latein", "Latin"), ("Griechisch", "Greek"), ("Sonstige", "Other")];
+pub const SYMBOL_GROUPS: [(&str, &str); 7] = [
+    ("Allg. Interpunktionszeichen", "General punctuation"),
+    ("Währungssymbole", "Currency symbols"),
+    ("Lateinische Zeichen", "Latin symbols"),
+    ("Geometrische Symbole", "Geometric symbols"),
+    ("Mathematische Symbole", "Math symbols"),
+    ("Zusätzliche Symbole", "Supplemental symbols"),
+    ("Sprachsymbole", "Language symbols"),
+];
 pub const KAOMOJI_GROUPS: [(&str, &str); 7] = [
     ("Klassische ASCII-Emoticons", "Classic ASCII emoticons"),
     ("Glücklich", "Happy"),
@@ -73,208 +80,9 @@ pub const KAOMOJI_GROUPS: [(&str, &str); 7] = [
     ("Überrascht/Sprachlos", "Surprised/Speechless"),
 ];
 
-/// "symbol keywords" per line, grouped by blank-line separated blocks matching SYMBOL_GROUPS.
-const SYMBOLS: &str = "\
-… ellipsis auslassung dots
-– en dash gedankenstrich
-— em dash
-« guillemet left quote anführung
-» guillemet right quote
-„ low quote anführungszeichen
-“ quote left
-” quote right
-‚ single low quote
-‘ single quote left
-’ apostrophe single quote right
-• bullet punkt aufzählung
-· middle dot
-¿ inverted question
-¡ inverted exclamation
-§ section paragraph
-¶ pilcrow absatz
-† dagger kreuz
-‡ double dagger
-※ reference mark
-‰ per mille promille
-′ prime minute
-″ double prime second
-
-€ euro currency währung
-$ dollar
-£ pound pfund
-¥ yen yuan
-₹ rupee
-₽ ruble rubel
-₩ won
-₺ lira
-₿ bitcoin
-¢ cent
-₣ franc
-₴ hryvnia
-
-→ arrow right pfeil rechts
-← arrow left pfeil links
-↑ arrow up pfeil hoch
-↓ arrow down pfeil runter
-↔ arrow left right
-↕ arrow up down
-⇒ double arrow right implies
-⇐ double arrow left
-⇔ double arrow iff equivalent
-↩ return arrow
-↪ hook arrow
-⟶ long arrow right
-↗ arrow up right
-↘ arrow down right
-↙ arrow down left
-↖ arrow up left
-➜ heavy arrow right
-⤴ arrow curve up
-⤵ arrow curve down
-
-± plus minus
-× times multiply mal
-÷ divide geteilt
-≠ not equal ungleich
-≈ approx almost ungefähr
-≤ less equal kleiner gleich
-≥ greater equal größer gleich
-∞ infinity unendlich
-√ square root wurzel
-∑ sum summe sigma
-∏ product produkt
-∫ integral
-∂ partial
-∆ delta increment
-∇ nabla
-∈ element of
-∉ not element
-∩ intersection schnitt
-∪ union vereinigung
-⊂ subset teilmenge
-⊆ subset equal
-∅ empty set leere menge
-∀ for all
-∃ exists
-¬ not nicht
-∧ and und
-∨ or oder
-° degree grad
-µ micro mikro
-‰ permille
-½ half halb
-⅓ third drittel
-¼ quarter viertel
-¾ three quarters
-² squared hoch zwei
-³ cubed hoch drei
-¹ superscript one
-⁰ superscript zero
-₀ subscript zero
-₁ subscript one
-₂ subscript two
-π pi
-
-é e acute
-è e grave
-ê e circumflex
-ë e diaeresis
-á a acute
-à a grave
-â a circumflex
-å a ring
-æ ae ligature
-ç c cedilla
-í i acute
-ñ n tilde
-ó o acute
-ô o circumflex
-ø o slash
-œ oe ligature
-ú u acute
-ù u grave
-û u circumflex
-ß sharp s eszett
-ä a umlaut
-ö o umlaut
-ü u umlaut
-Ä a umlaut capital
-Ö o umlaut capital
-Ü u umlaut capital
-ẞ capital sharp s
-č c caron
-š s caron
-ž z caron
-ł l stroke
-ğ g breve
-ı dotless i
-
-α alpha
-β beta
-γ gamma
-δ delta
-ε epsilon
-ζ zeta
-η eta
-θ theta
-λ lambda
-μ mu
-ξ xi
-ρ rho
-σ sigma
-τ tau
-φ phi
-χ chi
-ψ psi
-ω omega
-Ω omega capital ohm
-Δ delta capital
-Σ sigma capital
-Φ phi capital
-Ψ psi capital
-Λ lambda capital
-Γ gamma capital
-Θ theta capital
-
-© copyright
-® registered
-™ trademark
-℃ celsius
-℉ fahrenheit
-№ numero number nummer
-✓ check mark haken
-✔ heavy check
-✗ cross mark kreuz
-✘ heavy cross
-★ star stern
-☆ star outline
-♥ heart herz
-♦ diamond karo
-♣ club kreuz
-♠ spade pik
-♪ music note
-♫ music notes
-☀ sun sonne
-☁ cloud wolke
-☂ umbrella schirm
-☎ phone telefon
-✉ envelope mail brief
-✂ scissors schere
-⌘ command
-⌥ option
-⇧ shift
-⌫ backspace
-⏎ enter return
-␣ space leerzeichen
-■ square quadrat
-□ square outline
-▲ triangle up dreieck
-▼ triangle down
-● circle kreis
-○ circle outline
-◆ diamond raute
-◇ diamond outline
-";
+/// "symbol<TAB>keywords" per line, grouped by blank-line separated blocks matching SYMBOL_GROUPS.
+/// Order and symbols as in the Windows 11 panel.
+const SYMBOLS: &str = include_str!("symbols.txt");
 
 /// "kaomoji<TAB>keywords" per line, blocks match KAOMOJI_GROUPS. Order and text as in the Windows 11 panel.
 const KAOMOJI: &str = "\
@@ -832,7 +640,7 @@ fn keywords(e: Option<&emojis::Emoji>) -> String {
 fn build() -> Catalog {
     let cov = Coverage::detect();
     let emoji_font = cov.family.clone().map(|f| &*Box::leak(f.into_boxed_str()));
-    let mut entries = Vec::with_capacity(2200);
+    let mut entries = Vec::with_capacity(4000);
     let mut seen = HashSet::new();
     for (group, block) in EMOJI_ORDER.split("\n\n").enumerate() {
         for text in block.lines() {
@@ -853,7 +661,7 @@ fn build() -> Catalog {
         entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords: keywords(Some(e)), group, emoji: Some(e) });
     }
     parse_blocks(KAOMOJI, '\t', Kind::Kaomoji, &mut entries);
-    parse_blocks(SYMBOLS, ' ', Kind::Symbol, &mut entries);
+    parse_blocks(SYMBOLS, '\t', Kind::Symbol, &mut entries);
     Catalog { entries, emoji_font }
 }
 
@@ -945,5 +753,17 @@ mod order_tests {
         crate::i18n::set("en");
         let order = super::EMOJI_ORDER.lines().filter(|l| !l.is_empty());
         assert!(order.clone().all(|e| super::name(e).is_some()), "{:?}", order.filter(|e| super::name(e).is_none()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn symbol_blocks_match_groups() {
+        let blocks: Vec<_> = super::SYMBOLS.split("\n\n").collect();
+        assert_eq!(blocks.len(), super::SYMBOL_GROUPS.len());
+        let c = super::build();
+        let sym_count = c.entries.iter().filter(|e| e.kind == super::Kind::Symbol).count();
+        assert_eq!(sym_count, 1680);
+        for g in 0..super::SYMBOL_GROUPS.len() {
+            assert!(c.entries.iter().any(|e| e.kind == super::Kind::Symbol && e.group == g), "empty symbol group {g}");
+        }
     }
 }
