@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const LAYOUT: u32 = 3;
+pub const DEFAULT_WIDTH: f32 = 361.33334;
+pub const DEFAULT_HEIGHT: f32 = 400.0;
 
 /// Where the main panel opens: mouse cursor (default), centered, system tray corner, or last position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,8 +118,8 @@ impl Default for Config {
             paste_keys: "ctrl+v".into(),
             paste_delay_ms: 120,
             restore_empty_clipboard: true,
-            width: 361.33334,
-            height: 400.0,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
             window_position: WindowPosition::Mouse,
             pos: None,
             skin_tone: 0,
@@ -172,6 +174,16 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], private: bool) -> std:
 }
 
 impl Config {
+    /// Clamps persisted window dimensions so the panel never opens smaller than its default size.
+    pub fn clamp_size(&mut self) -> bool {
+        let w = self.width.max(DEFAULT_WIDTH);
+        let h = self.height.max(DEFAULT_HEIGHT);
+        let changed = (w - self.width).abs() > f32::EPSILON || (h - self.height).abs() > f32::EPSILON;
+        self.width = w;
+        self.height = h;
+        changed
+    }
+
     /// Loads the config and returns whether the first-run system-tray notice should be shown.
     pub fn load() -> (Self, bool) {
         let path = config_dir().join("config.json");
@@ -185,6 +197,9 @@ impl Config {
                 if c.layout < LAYOUT {
                     let d = Config::default();
                     (c.width, c.height, c.layout) = (d.width, d.height, LAYOUT);
+                    save = true;
+                }
+                if c.clamp_size() {
                     save = true;
                 }
                 c
@@ -239,5 +254,17 @@ mod tests {
             let parsed: super::WindowPosition = serde_json::from_str(raw).unwrap();
             assert_eq!(parsed, expected);
         }
+    }
+
+    #[test]
+    fn clamp_size_enforces_default_minimum() {
+        let mut c: super::Config = serde_json::from_str(r#"{"width": 300.0, "height": 320.0}"#).unwrap();
+        assert!(c.clamp_size());
+        assert_eq!((c.width, c.height), (super::DEFAULT_WIDTH, super::DEFAULT_HEIGHT));
+        assert!(!c.clamp_size());
+        c.width = 500.0;
+        c.height = 600.0;
+        assert!(!c.clamp_size());
+        assert_eq!((c.width, c.height), (500.0, 600.0));
     }
 }

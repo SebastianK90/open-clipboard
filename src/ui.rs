@@ -424,8 +424,8 @@ impl App {
         #[cfg(not(target_os = "linux"))]
         let _ = reopen;
         let (id, open) = window::open(window::Settings {
-            size: Size::new(self.cfg.width, self.cfg.height),
-            min_size: Some(Size::new(300.0, 300.0)),
+            size: Size::new(self.cfg.width.max(crate::config::DEFAULT_WIDTH), self.cfg.height.max(crate::config::DEFAULT_HEIGHT)),
+            min_size: Some(Size::new(crate::config::DEFAULT_WIDTH, crate::config::DEFAULT_HEIGHT)),
             position,
             decorations: false,
             resizable: true,
@@ -804,8 +804,8 @@ impl App {
                         }
                     }
                     window::Event::Resized(s) if self.tab != Tab::Welcome => {
-                        self.cfg.width = s.width;
-                        self.cfg.height = s.height;
+                        self.cfg.width = s.width.max(crate::config::DEFAULT_WIDTH);
+                        self.cfg.height = s.height.max(crate::config::DEFAULT_HEIGHT);
                     }
                     window::Event::Closed => self.window = None,
                     window::Event::Moved(p) if self.tab != Tab::Welcome => {
