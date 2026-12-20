@@ -108,12 +108,16 @@ pub fn apply(cfg: &Config) -> Result<(), String> {
 mod imp {
     use super::{Combo, Panel};
     use crate::events::{self, AppEvent};
-    use std::sync::{Once, RwLock};
+    use std::sync::mpsc::{Sender, channel};
+    use std::sync::{Mutex, OnceLock, RwLock};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+    #[derive(Clone, Copy)]
     struct Vk {
         vk: u32,
         ctrl: bool,
@@ -123,10 +127,18 @@ mod imp {
         panel: Panel,
     }
 
-    static BINDINGS: RwLock<Vec<Vk>> = RwLock::new(Vec::new());
-    static INSTALL: Once = Once::new();
-    /// Prevents key auto-repeat from toggling the panel open and closed while held down.
-    static HELD_VK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    const WM_REBIND: u32 = WM_APP + 1;
+
+    struct RebindReq {
+        bindings: Vec<Vk>,
+        reply: Sender<Result<(), String>>,
+    }
+
+    static PENDING: Mutex<Option<RebindReq>> = Mutex::new(None);
+    static WORKER_TID: OnceLock<u32> = OnceLock::new();
+    /// Only populated for shortcuts that RegisterHotKey could not claim (e.g. Explorer's Win+V / Win+.).
+    static HOOK_BINDINGS: RwLock<Vec<Vk>> = RwLock::new(Vec::new());
+    static LAST_HOOK_FIRE: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
 
     fn vk(key: &str) -> Option<u32> {
         let b = key.as_bytes();
@@ -150,34 +162,38 @@ mod imp {
     }
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        use std::sync::atomic::Ordering;
         unsafe {
-            if code == HC_ACTION as i32 {
+            if code == HC_ACTION as i32 && (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) {
                 let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-                if (wparam == WM_KEYUP as usize || wparam == WM_SYSKEYUP as usize) && kb.vkCode != 0 {
-                    let _ = HELD_VK.compare_exchange(kb.vkCode, 0, Ordering::Relaxed, Ordering::Relaxed);
-                } else if (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) && kb.flags & LLKHF_INJECTED == 0 {
+                if kb.flags & LLKHF_INJECTED == 0 {
                     let down = |k: VIRTUAL_KEY| GetAsyncKeyState(k as i32) as u16 & 0x8000 != 0;
                     let (ctrl, alt, shift) = (down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT));
                     let win = down(VK_LWIN) || down(VK_RWIN);
-                    let hit = BINDINGS.read().unwrap().iter().find(|b| {
-                        b.vk == kb.vkCode && b.ctrl == ctrl && b.alt == alt && b.shift == shift && b.win == win
-                    }).map(|b| b.panel);
+                    let hit = HOOK_BINDINGS
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .find(|b| b.vk == kb.vkCode && b.ctrl == ctrl && b.alt == alt && b.shift == shift && b.win == win)
+                        .map(|b| b.panel);
                     if let Some(panel) = hit {
-                        if HELD_VK.swap(kb.vkCode, Ordering::Relaxed) == kb.vkCode {
-                            return 1;
-                        }
-                        if win {
-                            // A lone Win key-up would open the Start menu; a dummy key cancels that.
-                            let mut inputs: [INPUT; 2] = std::mem::zeroed();
-                            for (i, flags) in [0, KEYEVENTF_KEYUP].into_iter().enumerate() {
-                                inputs[i].r#type = INPUT_KEYBOARD;
-                                inputs[i].Anonymous.ki.wVk = 0xE8;
-                                inputs[i].Anonymous.ki.dwFlags = flags;
+                        let now = Instant::now();
+                        let mut last = LAST_HOOK_FIRE.lock().unwrap_or_else(|e| e.into_inner());
+                        let repeat = last.is_some_and(|(k, t)| k == kb.vkCode && now.duration_since(t) < Duration::from_millis(250));
+                        *last = Some((kb.vkCode, now));
+                        drop(last);
+                        if !repeat {
+                            if win {
+                                // A lone Win key-up would open the Start menu; a dummy key cancels that.
+                                let mut inputs: [INPUT; 2] = std::mem::zeroed();
+                                for (i, flags) in [0, KEYEVENTF_KEYUP].into_iter().enumerate() {
+                                    inputs[i].r#type = INPUT_KEYBOARD;
+                                    inputs[i].Anonymous.ki.wVk = 0xE8;
+                                    inputs[i].Anonymous.ki.dwFlags = flags;
+                                }
+                                SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
                             }
-                            SendInput(2, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+                            events::send(AppEvent::Toggle(panel));
                         }
-                        events::send(AppEvent::Toggle(panel));
                         return 1;
                     }
                 }
@@ -186,21 +202,100 @@ mod imp {
         }
     }
 
+    fn ensure_worker() -> u32 {
+        *WORKER_TID.get_or_init(|| {
+            let (tx, rx) = channel();
+            std::thread::Builder::new()
+                .name("win-hotkeys".into())
+                .spawn(move || unsafe {
+                    // Force Windows to create a message queue on this thread before publishing its ID.
+                    let mut msg: MSG = std::mem::zeroed();
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                    let _ = tx.send(GetCurrentThreadId());
+
+                    let mut registered: Vec<(i32, Panel)> = Vec::new();
+                    let mut hook_handle: HHOOK = std::ptr::null_mut();
+
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        match msg.message {
+                            WM_HOTKEY => {
+                                let id = msg.wParam as i32;
+                                if let Some((_, panel)) = registered.iter().find(|(rid, _)| *rid == id) {
+                                    events::send(AppEvent::Toggle(*panel));
+                                }
+                            }
+                            WM_REBIND => {
+                                let Some(req) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                                    continue;
+                                };
+                                for (id, _) in registered.drain(..) {
+                                    UnregisterHotKey(std::ptr::null_mut(), id);
+                                }
+                                if !hook_handle.is_null() {
+                                    UnhookWindowsHookEx(hook_handle);
+                                    hook_handle = std::ptr::null_mut();
+                                }
+                                let mut fallback = Vec::new();
+                                for (i, b) in req.bindings.into_iter().enumerate() {
+                                    let id = (i + 1) as i32;
+                                    let mut mods = MOD_NOREPEAT;
+                                    if b.ctrl {
+                                        mods |= MOD_CONTROL;
+                                    }
+                                    if b.alt {
+                                        mods |= MOD_ALT;
+                                    }
+                                    if b.shift {
+                                        mods |= MOD_SHIFT;
+                                    }
+                                    if b.win {
+                                        mods |= MOD_WIN;
+                                    }
+                                    if RegisterHotKey(std::ptr::null_mut(), id, mods, b.vk) != 0 {
+                                        registered.push((id, b.panel));
+                                    } else {
+                                        fallback.push(b);
+                                    }
+                                }
+                                *HOOK_BINDINGS.write().unwrap_or_else(|e| e.into_inner()) = fallback;
+                                let need_hook = !HOOK_BINDINGS.read().unwrap_or_else(|e| e.into_inner()).is_empty();
+                                let res = if need_hook {
+                                    hook_handle = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0);
+                                    if hook_handle.is_null() {
+                                        Err("could not install keyboard hook".to_string())
+                                    } else {
+                                        Ok(())
+                                    }
+                                } else {
+                                    Ok(())
+                                };
+                                let _ = req.reply.send(res);
+                            }
+                            _ => {
+                                TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                            }
+                        }
+                    }
+                })
+                .expect("win-hotkeys thread");
+            rx.recv().unwrap_or(0)
+        })
+    }
+
     pub fn apply(b: Vec<(Combo, Panel)>) -> Result<(), String> {
         let mut out = Vec::new();
         for (c, panel) in b {
             let vk = vk(&c.key).ok_or_else(|| format!("unknown key: {}", c.key))?;
             out.push(Vk { vk, ctrl: c.ctrl, alt: c.alt, shift: c.shift, win: c.sup, panel });
         }
-        *BINDINGS.write().unwrap() = out;
-        let mut err = None;
-        // The hook lives on this (main/UI) thread, whose message loop winit pumps.
-        INSTALL.call_once(|| unsafe {
-            if SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(std::ptr::null()), 0).is_null() {
-                err = Some("could not install keyboard hook".to_string());
-            }
-        });
-        err.map_or(Ok(()), Err)
+        let tid = ensure_worker();
+        let (tx, rx) = channel();
+        *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(RebindReq { bindings: out, reply: tx });
+        unsafe {
+            PostThreadMessageW(tid, WM_REBIND, 0, 0);
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| Err("hotkey worker did not respond".into()))
     }
 }
 

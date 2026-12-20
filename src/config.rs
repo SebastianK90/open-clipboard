@@ -3,6 +3,32 @@ use std::path::PathBuf;
 
 const LAYOUT: u32 = 3;
 
+/// Where the main panel opens: mouse cursor (default), centered, system tray corner, or last position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowPosition {
+    #[default]
+    #[serde(alias = "default")]
+    Mouse,
+    Centered,
+    Tray,
+    Last,
+}
+
+impl WindowPosition {
+    pub const ALL: [Self; 4] = [Self::Mouse, Self::Centered, Self::Tray, Self::Last];
+
+    pub fn label(self) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Mouse => t("Mausposition", "Mouse position"),
+            Self::Centered => t("Zentriert", "Centered"),
+            Self::Tray => t("Systemtray", "System tray"),
+            Self::Last => t("Letzte Position", "Last position"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -31,6 +57,12 @@ pub struct Config {
     pub restore_empty_clipboard: bool,
     pub width: f32,
     pub height: f32,
+    /// Where the panel opens: default, mouse, tray, or last.
+    #[serde(default)]
+    pub window_position: WindowPosition,
+    /// Last window position (logical pixels, used on Windows and X11; Wayland uses KWin rules).
+    #[serde(default)]
+    pub pos: Option<(f32, f32)>,
     /// Skin tone index 0 (default yellow) ..= 5.
     pub skin_tone: u8,
     /// "auto" (system language) or a code from i18n::CODES.
@@ -86,6 +118,8 @@ impl Default for Config {
             restore_empty_clipboard: true,
             width: 361.33334,
             height: 400.0,
+            window_position: WindowPosition::Mouse,
+            pos: None,
             skin_tone: 0,
             language: "auto".into(),
             gif_provider: "giphy".into(),
@@ -190,5 +224,20 @@ mod tests {
         let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
         assert_eq!(c.picker_pos, super::PickerPos::default());
         assert_eq!((c.picker_pos.tab.as_str(), c.picker_pos.group, c.picker_pos.scroll), ("emoji", usize::MAX, 0.0));
+        assert_eq!(c.pos, None);
+        assert_eq!(c.window_position, super::WindowPosition::Mouse);
+        let with_pos: super::Config = serde_json::from_str(r#"{"pos": [120.5, 240.0], "window_position": "tray"}"#).unwrap();
+        assert_eq!(with_pos.pos, Some((120.5, 240.0)));
+        assert_eq!(with_pos.window_position, super::WindowPosition::Tray);
+        for (raw, expected) in [
+            ("\"default\"", super::WindowPosition::Mouse),
+            ("\"mouse\"", super::WindowPosition::Mouse),
+            ("\"centered\"", super::WindowPosition::Centered),
+            ("\"tray\"", super::WindowPosition::Tray),
+            ("\"last\"", super::WindowPosition::Last),
+        ] {
+            let parsed: super::WindowPosition = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+        }
     }
 }

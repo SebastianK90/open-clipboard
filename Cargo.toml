@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.46"
+version = "0.1.47"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
@@ -39,6 +39,8 @@ keyring = { version = "3", default-features = false, features = ["async-secret-s
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Already pulled in by arboard/enigo; used to spot password-manager clipboard hints on X11.
 x11rb = "0.14"
+# Already pulled in by ashpd; used for KWin window geometry on KDE Wayland reopen.
+zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 interprocess = "2.4"

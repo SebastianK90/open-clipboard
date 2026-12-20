@@ -3,7 +3,7 @@ use crate::secrets::{self, GIF_PROVIDERS};
 use crate::catalog::{self, EMOJI_GROUPS, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
 use crate::clip;
 use crate::gifs::{self, Anim, Gif};
-use crate::config::Config;
+use crate::config::{Config, WindowPosition};
 use crate::events::{self, AppEvent, Panel};
 use crate::history::{self, Content, History};
 use crate::hotkey::{self, Combo};
@@ -55,6 +55,7 @@ pub enum Setting {
     Persist(bool),
     PasteKeys(&'static str),
     MaxItems(usize),
+    WindowPosition(WindowPosition),
     RateWindow(u64),
     RateMax(usize),
     Language(&'static str),
@@ -64,6 +65,7 @@ pub enum Setting {
 pub enum Message {
     #[cfg_attr(all(not(windows), not(debug_assertions)), allow(dead_code))]
     SipFont(bool),
+    MonitorSize(Option<Size>),
     App(AppEvent),
     Window(window::Id, window::Event),
     Key(Key, Modifiers, bool),
@@ -76,7 +78,9 @@ pub enum Message {
     Delete(u64),
     ClearAll,
     Insert(&'static str, bool),
-    Reopen,
+    #[cfg(target_os = "linux")]
+    FinishPasteAndReopen(crate::integration::KwinReopen),
+    Reopen(bool),
     InsertPending,
     ClearPending,
     SkinTone(u8),
@@ -121,8 +125,10 @@ pub struct App {
     thumbs: HashMap<u64, image::Handle>,
     window: Option<window::Id>,
     focused_once: bool,
-    /// Where the panel was last (not known on Wayland), so it comes back there after an insert.
+    /// Where the panel was last (Windows/X11; Wayland uses KWin rules).
     last_pos: Option<iced::Point>,
+    /// Last reported monitor logical size (used for KDE Wayland tray-corner coordinates).
+    screen_size: Option<Size>,
     focused: bool,
     tab: Tab,
     query: String,
@@ -176,13 +182,15 @@ pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
     let history = History::load(cfg.persist_history);
     let recent = std::fs::read(recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let thumbs: Vec<_> = history.items.iter().filter_map(|i| thumb_task(i.id, &i.content)).collect();
+    let last_pos = cfg.pos.map(|(x, y)| iced::Point::new(x, y));
     let mut app = App {
         cfg,
         history,
         thumbs: HashMap::new(),
         window: None,
         focused_once: false,
-        last_pos: None,
+        last_pos,
+        screen_size: None,
         gif_input: Default::default(),
         gif_stored: Default::default(),
         gif_key: None,
@@ -375,6 +383,16 @@ impl App {
         let _ = crate::config::write_atomic(&recent_path(), &serde_json::to_vec(&self.recent).unwrap_or_default(), true);
     }
 
+    fn panel_position(&self) -> window::Position {
+        let saved = self.last_pos.or_else(|| self.cfg.pos.map(|(x, y)| iced::Point::new(x, y)));
+        crate::placement::window_position(self.cfg.window_position, saved)
+    }
+
+    fn sync_kwin(&self) {
+        let screen = self.screen_size.map(|s| (s.width, s.height));
+        crate::integration::sync_kwin_position(self.cfg.window_position, (self.cfg.width, self.cfg.height), screen);
+    }
+
     fn open(&mut self, panel: Panel) -> Task<Message> {
         self.query.clear();
         self.selected = 0;
@@ -393,14 +411,18 @@ impl App {
         };
         self.menu = None;
         self.pending.clear();
-        self.show(position())
+        self.show(self.panel_position(), false)
     }
 
     /// Opens the window without resetting tab, category or search (used after an emoji insert).
-    fn show(&mut self, position: window::Position) -> Task<Message> {
+    fn show(&mut self, position: window::Position, reopen: bool) -> Task<Message> {
         self.look = crate::system::look();
         paste::remember_target();
         self.focused_once = false;
+        #[cfg(target_os = "linux")]
+        let app_id = if reopen { format!("{}.reopen", crate::portal::APP_ID) } else { crate::portal::APP_ID.into() };
+        #[cfg(not(target_os = "linux"))]
+        let _ = reopen;
         let (id, open) = window::open(window::Settings {
             size: Size::new(self.cfg.width, self.cfg.height),
             min_size: Some(Size::new(300.0, 300.0)),
@@ -410,16 +432,17 @@ impl App {
             level: window::Level::AlwaysOnTop,
             exit_on_close_request: false,
             #[cfg(target_os = "linux")]
-            platform_specific: window::settings::PlatformSpecific { application_id: crate::portal::APP_ID.into(), ..Default::default() },
+            platform_specific: window::settings::PlatformSpecific { application_id: app_id, ..Default::default() },
             #[cfg(windows)]
             platform_specific: window::settings::PlatformSpecific { skip_taskbar: true, corner_preference: window::settings::platform::CornerPreference::Round, ..Default::default() },
             ..Default::default()
         });
         self.window = Some(id);
+        let mon = window::monitor_size(id).map(Message::MonitorSize);
         // Fonts can only be loaded once a window (and with it the renderer) exists.
         let font = if sip_font().is_none() { load_sip_font() } else { Task::none() };
         let restore = self.restore_scroll();
-        open.discard().chain(font).chain(window::gain_focus(id)).chain(operation::focus(SEARCH)).chain(restore)
+        open.discard().chain(mon).chain(font).chain(window::gain_focus(id)).chain(operation::focus(SEARCH)).chain(restore)
     }
 
     /// Compact centered notice shown once on the very first start.
@@ -472,6 +495,9 @@ impl App {
     fn close(&mut self) -> Task<Message> {
         self.recording = None;
         self.cfg.save();
+        if self.cfg.window_position == WindowPosition::Tray && self.tab != Tab::Welcome {
+            self.sync_kwin();
+        }
         match self.window.take() {
             Some(id) => window::close(id),
             None => Task::none(),
@@ -524,12 +550,25 @@ impl App {
     }
 
     /// Hides the panel, pastes what is on the clipboard now, puts the previous clipboard back
-    /// and shows the panel again.
+    /// and shows the panel again at the exact same position if enabled.
     fn paste_and_reopen(&mut self) -> Task<Message> {
-        let close = self.close();
         if !self.cfg.auto_paste {
-            return close;
+            return self.close();
         }
+        // On KDE Wayland (except `Last`, where KWin already remembers position), capture the
+        // window's exact coordinates before closing so auto-reopen returns to the same spot.
+        #[cfg(target_os = "linux")]
+        if self.cfg.reopen_after_insert
+            && self.cfg.window_position != WindowPosition::Last
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            return Task::perform(crate::integration::prepare_kwin_reopen(), Message::FinishPasteAndReopen);
+        }
+        self.finish_paste_and_reopen(false, None)
+    }
+
+    fn finish_paste_and_reopen(&mut self, use_reopen_id: bool, reconfigured_at: Option<std::time::Instant>) -> Task<Message> {
+        let close = self.close();
         let previous = self.cfg.clipboard_enabled.then(|| self.history.items.first().map(|i| i.content.clone())).flatten();
         let restore_gen = RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
@@ -546,9 +585,16 @@ impl App {
                     }
                 });
             }
+            if pasted && reopen && let Some(at) = reconfigured_at {
+                // KWin's Workspace::reconfigure() reloads kwinrulesrc after a 200 ms debounce timer.
+                let wait = std::time::Duration::from_millis(250).saturating_sub(at.elapsed());
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+            }
             pasted
         })
-        .then(move |pasted| if pasted && reopen { Task::done(Message::Reopen) } else { Task::none() }))
+        .then(move |pasted| if pasted && reopen { Task::done(Message::Reopen(use_reopen_id)) } else { Task::none() }))
     }
 
     /// Opening the GIF tab: load the key first, then trending terms and GIFs.
@@ -702,6 +748,15 @@ impl App {
                 SIP_FONT.store(ok, std::sync::atomic::Ordering::Relaxed);
                 Task::none()
             }
+            Message::MonitorSize(s) => {
+                if let Some(s) = s {
+                    self.screen_size = Some(s);
+                    if self.cfg.window_position == WindowPosition::Tray {
+                        self.sync_kwin();
+                    }
+                }
+                Task::none()
+            }
             Message::App(AppEvent::Quit) => {
                 self.cfg.save();
                 history::flush();
@@ -714,8 +769,31 @@ impl App {
                 }
                 match ev {
                     window::Event::Focused => {
+                        let first_focus = !self.focused_once;
                         self.focused_once = true;
                         self.focused = true;
+                        let mon = if self.screen_size.is_none() {
+                            window::monitor_size(id).map(Message::MonitorSize)
+                        } else {
+                            Task::none()
+                        };
+                        #[cfg(target_os = "linux")]
+                        let presync = if first_focus
+                            && !matches!(self.tab, Tab::Welcome | Tab::Settings)
+                            && self.cfg.reopen_after_insert
+                            && self.cfg.window_position != WindowPosition::Last
+                            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+                        {
+                            Task::future(crate::integration::prepare_kwin_reopen()).discard()
+                        } else {
+                            Task::none()
+                        };
+                        #[cfg(not(target_os = "linux"))]
+                        let presync = {
+                            let _ = first_focus;
+                            Task::none()
+                        };
+                        return Task::batch([mon, presync]);
                     }
                     // Some compositors send a short leave/enter (e.g. keymap changes): only
                     // hide if focus stays away.
@@ -730,7 +808,16 @@ impl App {
                         self.cfg.height = s.height;
                     }
                     window::Event::Closed => self.window = None,
-                    window::Event::Opened { position: Some(p), .. } | window::Event::Moved(p) => self.last_pos = Some(p),
+                    window::Event::Moved(p) if self.tab != Tab::Welcome => {
+                        self.last_pos = Some(p);
+                        self.cfg.pos = Some((p.x, p.y));
+                    }
+                    window::Event::Opened { position: Some(p), .. } if self.tab != Tab::Welcome => {
+                        self.last_pos = Some(p);
+                        if self.cfg.pos.is_none() {
+                            self.cfg.pos = Some((p.x, p.y));
+                        }
+                    }
                     _ => {}
                 }
                 Task::none()
@@ -819,6 +906,10 @@ impl App {
                     Setting::Persist(v) => self.cfg.persist_history = v,
                     Setting::PasteKeys(v) => self.cfg.paste_keys = v.into(),
                     Setting::MaxItems(v) => self.cfg.max_items = v,
+                    Setting::WindowPosition(v) => {
+                        self.cfg.window_position = v;
+                        self.sync_kwin();
+                    }
                     // Both apply to the provider picked in the GIF settings.
                     Setting::RateWindow(v) => {
                         self.cfg.gif_rates.entry(GIF_PROVIDERS[self.gif_index()].0.into()).or_default().window_min = v;
@@ -994,10 +1085,14 @@ impl App {
                 Task::none()
             }
             Message::Close => self.close(),
-            Message::Reopen => match (self.window, self.last_pos) {
-                (Some(_), _) => Task::none(),
-                (None, Some(p)) => self.show(window::Position::Specific(p)),
-                (None, None) => self.show(position()),
+            #[cfg(target_os = "linux")]
+            Message::FinishPasteAndReopen(prep) => self.finish_paste_and_reopen(prep.use_reopen_id, prep.reconfigured_at),
+            Message::Reopen(use_reopen_id) => match self.window {
+                Some(_) => Task::none(),
+                None => {
+                    let pos = crate::placement::reopen_position(self.cfg.window_position, self.last_pos);
+                    self.show(pos, use_reopen_id)
+                }
             },
             Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
             Message::CatScrolled(x, max) => {
@@ -1625,6 +1720,17 @@ impl App {
                 row![
                     text(t("Sprache", "Language")).width(Length::Fixed(130.0)),
                     pick_list(LANGUAGES.map(|l| l.1), LANGUAGES.iter().find(|l| l.0 == c.language).map(|l| l.1), |v| Message::Set(Setting::Language(v))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    text(t("Fensterposition", "Window position")).width(Length::Fixed(130.0)),
+                    pick_list(WindowPosition::ALL.map(WindowPosition::label), Some(c.window_position.label()), |v| {
+                        let mode = WindowPosition::ALL.into_iter().find(|m| m.label() == v).unwrap_or(WindowPosition::Mouse);
+                        Message::Set(Setting::WindowPosition(mode))
+                    }),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -2291,69 +2397,3 @@ fn card_button(t: &Theme, status: button::Status, dark: bool, selected: bool) ->
         ..Default::default()
     }
 }
-
-/// Windows: open at the mouse cursor inside the active monitor's work area (handling
-/// multi-monitor negative coordinates and HiDPI scaling). Elsewhere the WM places it.
-fn position() -> window::Position {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Foundation::{POINT, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
-        let mut p = POINT { x: 0, y: 0 };
-        if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) != 0 {
-            let empty_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: empty_rect, rcWork: empty_rect, dwFlags: 0 };
-            let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
-            let has_work = !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0;
-            let mut pmi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: empty_rect, rcWork: empty_rect, dwFlags: 0 };
-            let pmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-            let primary_width = if !pmon.is_null() && GetMonitorInfoW(pmon, &mut pmi) != 0 {
-                (pmi.rcMonitor.right - pmi.rcMonitor.left).max(1)
-            } else {
-                0
-            };
-            let work = if has_work { mi.rcWork } else { pmi.rcWork };
-            *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(WinPlacement {
-                cursor_x: p.x,
-                cursor_y: p.y,
-                work_left: work.left,
-                work_top: work.top,
-                work_right: work.right,
-                work_bottom: work.bottom,
-                primary_width,
-            });
-            return window::Position::SpecificWith(|win, screen| {
-                let Some(pl) = *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) else {
-                    return iced::Point::ORIGIN;
-                };
-                let scale = if pl.primary_width > 0 && screen.width > 0.0 {
-                    (pl.primary_width as f32 / screen.width).clamp(0.5, 4.0)
-                } else {
-                    1.0
-                };
-                let (win_w, win_h) = (win.width * scale, win.height * scale);
-                let max_x = (pl.work_right as f32 - win_w).max(pl.work_left as f32);
-                let max_y = (pl.work_bottom as f32 - win_h).max(pl.work_top as f32);
-                let x = (pl.cursor_x as f32).clamp(pl.work_left as f32, max_x);
-                let y = (pl.cursor_y as f32).clamp(pl.work_top as f32, max_y);
-                iced::Point::new(x / scale, y / scale)
-            });
-        }
-    }
-    window::Position::Centered
-}
-
-#[cfg(windows)]
-#[derive(Clone, Copy)]
-struct WinPlacement {
-    cursor_x: i32,
-    cursor_y: i32,
-    work_left: i32,
-    work_top: i32,
-    work_right: i32,
-    work_bottom: i32,
-    primary_width: i32,
-}
-
-#[cfg(windows)]
-static PLACEMENT: std::sync::Mutex<Option<WinPlacement>> = std::sync::Mutex::new(None);

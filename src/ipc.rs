@@ -1,7 +1,9 @@
 //! Single instance + remote control: `open-clipboard` (again) toggles the running popup.
 //! On Wayland this is what a desktop shortcut can run if the portal shortcut is unavailable.
 use crate::events::{self, AppEvent, Panel};
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
 
 const MAX_CMD_BYTES: u64 = 128;
 

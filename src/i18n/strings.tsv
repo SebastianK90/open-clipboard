@@ -99,3 +99,8 @@ Pin item	Připnout položku	Épingler l'élément	Aggiungi elemento	項目をピ
 Reopen panel after inserting	Znovu otevřít panel po vložení	Rouvrir le panneau après l'insertion	Riapri il pannello dopo l'inserimento	挿入後にパネルを再度開く
 open-clipboard is running in the background and can be found in the system tray.	open-clipboard běží na pozadí a najdete ho v oznamovací oblasti.	open-clipboard s'exécute en arrière-plan et se trouve dans la zone de notification.	open-clipboard è in esecuzione in background e si trova nell'area di notifica.	open-clipboard はバックグラウンドで実行されており、システムトレイにあります。
 You can open the panel anytime via shortcut or the tray icon.	Panel můžete kdykoli otevřít klávesovou zkratkou nebo kliknutím na ikonu v liště.	Vous pouvez ouvrir le panneau à tout moment via le raccourci ou l'icône de la barre d'état.	Puoi aprire il pannello in qualsiasi momento tramite scorciatoia o l'icona nell'area di notifica.	ショートカットまたはトレイアイコンからいつでもパネルを開けます。
+Window position	Pozice okna	Position de la fenêtre	Posizione della finestra	ウィンドウの位置
+Centered	Vycentrované	Centré	Centrata	中央
+Mouse position	Pozice myši	Position de la souris	Posizione del mouse	マウス位置
+System tray	Oznamovací oblast	Zone de notification	Area di notifica	システムトレイ
+Last position	Poslední pozice	Dernière position	Ultima posizione	前回の位置
