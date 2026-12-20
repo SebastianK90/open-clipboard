@@ -1795,13 +1795,38 @@ enum SpanFont {
     Latin,
 }
 
-fn split_text_runs(s: &str, split_emoji: bool, split_latin_ascii: bool) -> Vec<(String, SpanFont)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EmojiSplit {
+    /// Do not split emoji runs.
+    None,
+    /// Only explicit colour emojis (U+1F000..=U+1FAFF or variation selector U+FE0F) — keeps
+    /// monochrome kaomoji symbols like `✿`, `☆`, `★`, `♡` in the normal text font.
+    Strict,
+    /// All emoji codepoints plus keycap sequences (used for clipboard text previews).
+    All,
+}
+
+fn has_strict_emoji(s: &str) -> bool {
+    s.chars().any(|c| matches!(c as u32, 0x1F000..=0x1FAFF | 0xFE0F))
+}
+
+fn split_text_runs(s: &str, emoji_mode: EmojiSplit, split_latin_ascii: bool) -> Vec<(String, SpanFont)> {
     let chars: Vec<char> = s.chars().collect();
     let mut runs: Vec<(String, SpanFont)> = Vec::new();
     for (i, &ch) in chars.iter().enumerate() {
-        let keycap_base = matches!(ch, '0'..='9' | '#' | '*')
-            && matches!(chars.get(i + 1), Some('\u{FE0F}' | '\u{20E3}'));
-        let kind = if split_emoji && (is_emoji_codepoint(ch) || keycap_base) {
+        let is_em = match emoji_mode {
+            EmojiSplit::None => false,
+            EmojiSplit::Strict => {
+                matches!(ch as u32, 0x1F000..=0x1FAFF | 0xFE0F)
+                    || (is_emoji_codepoint(ch) && chars.get(i + 1) == Some(&'\u{FE0F}'))
+            }
+            EmojiSplit::All => {
+                let keycap_base = matches!(ch, '0'..='9' | '#' | '*')
+                    && matches!(chars.get(i + 1), Some('\u{FE0F}' | '\u{20E3}'));
+                is_emoji_codepoint(ch) || keycap_base
+            }
+        };
+        let kind = if is_em {
             SpanFont::Emoji
         } else if split_latin_ascii && ch.is_ascii() {
             SpanFont::Latin
@@ -1834,14 +1859,39 @@ fn spans_from_runs(runs: Vec<(String, SpanFont)>, emoji_font: Option<&'static st
         .collect()
 }
 
-/// Renders a kaomoji tile. On Windows, isolates ASCII characters onto Segoe UI so CJK fallback
-/// fonts (MS Gothic / Yu Gothic) do not render `\` as a Yen sign (`¥`) or distort ASCII punctuation.
+/// Renders a kaomoji tile. Uses `emoji_font` for embedded colour emojis (e.g. `❤️`, `✍️`, `👉`, `👈`)
+/// and on Windows isolates ASCII onto Segoe UI (preventing `\` -> `¥`). Uses separate `text` widgets
+/// in a `row` rather than `rich_text` so colour emoji spans cannot disturb shaping of adjacent
+/// halfwidth katakana marks (like `ﾟ` in `(👉ﾟヮﾟ)👉`).
 fn kaomoji_text(s: &'static str) -> Element<'static, Message> {
-    if cfg!(windows) && !s.is_ascii() && s.bytes().any(|b| b.is_ascii()) {
-        let spans = spans_from_runs(split_text_runs(s, false, true), None);
-        return iced::widget::rich_text(spans).size(13).into();
+    let emoji_font = catalog::get().emoji_font.filter(|_| has_strict_emoji(s));
+    let fix_win_ascii = cfg!(windows) && !s.is_ascii() && s.bytes().any(|b| b.is_ascii());
+    if emoji_font.is_none() && !fix_win_ascii {
+        return text(s).size(13).into();
     }
-    text(s).size(13).into()
+    let mode = if emoji_font.is_some() { EmojiSplit::Strict } else { EmojiSplit::None };
+    let runs = split_text_runs(s, mode, fix_win_ascii);
+    if emoji_font.is_some() {
+        let em_font = emoji_font.map(iced::Font::with_name);
+        let latin_font = iced::Font::with_name("Segoe UI");
+        let parts: Vec<Element<'static, Message>> = runs
+            .into_iter()
+            .map(|(seg, kind)| {
+                let t = text(seg).size(13);
+                match kind {
+                    SpanFont::Emoji => match em_font {
+                        Some(f) => t.font(f).into(),
+                        None => t.into(),
+                    },
+                    SpanFont::Latin => t.font(latin_font).into(),
+                    SpanFont::Default => t.into(),
+                }
+            })
+            .collect();
+        return row(parts).align_y(Alignment::Center).into();
+    }
+    let spans = spans_from_runs(runs, None);
+    iced::widget::rich_text(spans).size(13).into()
 }
 
 /// Renders a clipboard text preview using the colour emoji font for emoji runs (so monochrome
@@ -1854,17 +1904,18 @@ fn preview_rich(t: &str) -> Element<'static, Message> {
     if emoji_font.is_none() && !fix_win_backslash {
         return text(preview).size(13).line_height(1.5).into();
     }
-    let spans = spans_from_runs(split_text_runs(&preview, emoji_font.is_some(), fix_win_backslash), emoji_font);
+    let mode = if emoji_font.is_some() { EmojiSplit::All } else { EmojiSplit::None };
+    let spans = spans_from_runs(split_text_runs(&preview, mode, fix_win_backslash), emoji_font);
     iced::widget::rich_text(spans).size(13).line_height(1.5).into()
 }
 
 #[cfg(test)]
 mod text_run_tests {
-    use super::{SpanFont, split_text_runs};
+    use super::{EmojiSplit, SpanFont, has_strict_emoji, split_text_runs};
 
     #[test]
     fn isolates_ascii_in_shrug_kaomoji() {
-        let runs = split_text_runs("¯\\_(ツ)_/¯", false, true);
+        let runs = split_text_runs("¯\\_(ツ)_/¯", EmojiSplit::None, true);
         assert_eq!(
             runs,
             vec![
@@ -1878,8 +1929,25 @@ mod text_run_tests {
     }
 
     #[test]
+    fn renders_color_hearts_in_kaomoji_without_touching_monochrome_symbols() {
+        assert!(has_strict_emoji("(❤️´艸｀❤️)"));
+        assert!(!has_strict_emoji("(✿◠‿◠)"));
+        let runs = split_text_runs("(❤️´艸｀❤️)", EmojiSplit::Strict, false);
+        assert_eq!(
+            runs,
+            vec![
+                ("(".into(), SpanFont::Default),
+                ("❤️".into(), SpanFont::Emoji),
+                ("´艸｀".into(), SpanFont::Default),
+                ("❤️".into(), SpanFont::Emoji),
+                (")".into(), SpanFont::Default),
+            ]
+        );
+    }
+
+    #[test]
     fn preserves_keycap_and_regular_emojis_alongside_kaomoji() {
-        let runs = split_text_runs("1\u{FE0F}\u{20E3} ¯\\_(ツ)_/¯ 😀", true, true);
+        let runs = split_text_runs("1\u{FE0F}\u{20E3} ¯\\_(ツ)_/¯ 😀", EmojiSplit::All, true);
         assert_eq!(
             runs,
             vec![
