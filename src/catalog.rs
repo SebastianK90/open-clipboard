@@ -710,10 +710,10 @@ impl Coverage {
         if self.codepoints.is_empty() {
             return true;
         }
-        if let Some(v) = e.map(|e| e.unicode_version()) {
-            if (v.major(), v.minor()) > self.max_version {
-                return false;
-            }
+        if let Some(v) = e.map(|e| e.unicode_version())
+            && (v.major(), v.minor()) > self.max_version
+        {
+            return false;
         }
         text.chars().all(|c| matches!(c as u32, 0x200D | 0xFE0F | 0x20E3) || self.codepoints.contains(&(c as u32)) || (c as u32) < 0x80)
     }
@@ -761,7 +761,7 @@ mod order_tests {
         assert_eq!(blocks.len(), super::SYMBOL_GROUPS.len());
         let c = super::build();
         let sym_count = c.entries.iter().filter(|e| e.kind == super::Kind::Symbol).count();
-        assert_eq!(sym_count, 1680);
+        assert_eq!(sym_count, 1663);
         for g in 0..super::SYMBOL_GROUPS.len() {
             assert!(c.entries.iter().any(|e| e.kind == super::Kind::Symbol && e.group == g), "empty symbol group {g}");
         }

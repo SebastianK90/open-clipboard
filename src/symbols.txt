@@ -120,7 +120,6 @@ _	low line
 º	masculine ordinal indicator
 ⁁	caret insertion point
 ⁄	fraction slash
-–	en dash gedankenstrich
 ⏑	metrical breve
 ±	plus-minus sign plus minus
 µ	micro sign mikro
@@ -722,7 +721,6 @@ z	latin small letter z
 ◩	square with upper left diagonal half black
 ■	black square quadrat
 ◻	white medium square
-■	black square quadrat
 □	white square outline
 ◪	square with lower right diagonal half black
 
@@ -1440,8 +1438,6 @@ z	latin small letter z
 ᾳ	greek small letter alpha with ypogegrammeni
 Ά	greek capital letter alpha with tonos
 ά	greek small letter alpha with tonos
-Ά	greek capital letter alpha with tonos
-ά	greek small letter alpha with tonos
 Ᾱ	greek capital letter alpha with macron
 ᾱ	greek small letter alpha with macron
 Ἅ	greek capital letter alpha with dasia and oxia
@@ -1480,8 +1476,6 @@ z	latin small letter z
 ᾂ	greek small letter alpha with psili and varia ypogegrammeni
 Ἐ	greek capital letter epsilon with psili
 ἐ	greek small letter epsilon with psili
-Έ	greek capital letter epsilon with tonos
-έ	greek small letter epsilon with tonos
 Ἕ	greek capital letter epsilon with dasia and oxia
 ἕ	greek small letter epsilon with dasia and oxia
 Ἒ	greek capital letter epsilon with psili and varia
@@ -1500,8 +1494,6 @@ z	latin small letter z
 ἠ	greek small letter eta with psili
 ῌ	greek capital letter eta with prosgegrammeni
 ῃ	greek small letter eta with ypogegrammeni
-Ή	greek capital letter eta with tonos
-ή	greek small letter eta with tonos
 Ἧ	greek capital letter eta with dasia and perispomeni
 ἧ	greek small letter eta with dasia and perispomeni
 ᾛ	greek capital letter eta with dasia and varia prosgegrammeni
@@ -1544,8 +1536,6 @@ z	latin small letter z
 ἳ	greek small letter iota with dasia and varia
 Ῑ	greek capital letter iota with macron
 ῑ	greek small letter iota with macron
-Ί	greek capital letter iota with tonos
-ί	greek small letter iota with tonos
 Ἷ	greek capital letter iota with dasia and perispomeni
 ἷ	greek small letter iota with dasia and perispomeni
 Ῐ	greek capital letter iota with vrachy
@@ -1562,8 +1552,6 @@ z	latin small letter z
 ό	greek small letter omicron with tonos
 Ἶ	greek capital letter iota with psili and perispomeni
 ἶ	greek small letter iota with psili and perispomeni
-Ό	greek capital letter omicron with tonos
-ό	greek small letter omicron with tonos
 Ὅ	greek capital letter omicron with dasia and oxia
 ὅ	greek small letter omicron with dasia and oxia
 Ὁ	greek capital letter omicron with dasia
@@ -1590,8 +1578,6 @@ z	latin small letter z
 ὺ	greek small letter upsilon with varia
 Ῠ	greek capital letter upsilon with vrachy
 ῠ	greek small letter upsilon with vrachy
-Ύ	greek capital letter upsilon with tonos
-ύ	greek small letter upsilon with tonos
 Ὗ	greek capital letter upsilon with dasia and perispomeni
 ὗ	greek small letter upsilon with dasia and perispomeni
 Ώ	greek capital letter omega with tonos
@@ -1608,8 +1594,6 @@ z	latin small letter z
 ὠ	greek small letter omega with psili
 ῼ	greek capital letter omega with prosgegrammeni
 ῳ	greek small letter omega with ypogegrammeni
-Ώ	greek capital letter omega with tonos
-ώ	greek small letter omega with tonos
 Ὧ	greek capital letter omega with dasia and perispomeni
 ὧ	greek small letter omega with dasia and perispomeni
 ᾫ	greek capital letter omega with dasia and varia prosgegrammeni
@@ -1631,7 +1615,6 @@ z	latin small letter z
 ᾬ	greek capital letter omega with psili and oxia prosgegrammeni
 ᾤ	greek small letter omega with psili and oxia ypogegrammeni
 ·	middle dot
-ι	greek small letter iota
 Ὦ	greek capital letter omega with psili and perispomeni
 ὦ	greek small letter omega with psili and perispomeni
 ᾪ	greek capital letter omega with psili and varia prosgegrammeni

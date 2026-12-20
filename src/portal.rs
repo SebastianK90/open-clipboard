@@ -17,7 +17,8 @@ pub const APP_ID: &str = "io.github.open_clipboard";
 static RT: OnceLock<Runtime> = OnceLock::new();
 static REGISTERED: OnceCell<()> = OnceCell::const_new();
 static RD: Mutex<Option<(RemoteDesktop, Session<RemoteDesktop>)>> = Mutex::const_new(None);
-static GS: Mutex<Option<(GlobalShortcuts, Session<GlobalShortcuts>, tokio::task::JoinHandle<()>)>> = Mutex::const_new(None);
+type GsState = (GlobalShortcuts, Session<GlobalShortcuts>, tokio::task::JoinHandle<()>);
+static GS: Mutex<Option<GsState>> = Mutex::const_new(None);
 
 fn rt() -> &'static Runtime {
     RT.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("tokio runtime"))
@@ -27,10 +28,10 @@ fn rt() -> &'static Runtime {
 async fn register() {
     REGISTERED
         .get_or_init(|| async {
-            if let Ok(id) = ashpd::AppID::try_from(APP_ID) {
-                if let Err(e) = ashpd::register_host_app(id).await {
-                    eprintln!("open-clipboard: portal registry: {e}");
-                }
+            if let Ok(id) = ashpd::AppID::try_from(APP_ID)
+                && let Err(e) = ashpd::register_host_app(id).await
+            {
+                eprintln!("open-clipboard: portal registry: {e}");
             }
         })
         .await;
@@ -59,13 +60,7 @@ async fn open_rd() -> Result<(RemoteDesktop, Session<RemoteDesktop>), String> {
     let resp = started.response().map_err(|e| e.to_string())?;
     // Any non-empty token counts: KDE's are not UUIDs.
     if let Some(t) = resp.restore_token().filter(|t| !t.is_empty()) {
-        let path = token_path();
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, t).is_ok() {
-            #[cfg(unix)]
-            let _ = std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o600));
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let _ = crate::config::write_atomic(&token_path(), t.as_bytes(), true);
     }
     if !resp.devices().contains(DeviceType::KEYBOARD) {
         return Err("keyboard access not granted".into());
@@ -184,10 +179,10 @@ pub fn clipboard_trigger() -> Option<String> {
 pub fn configure_shortcuts() {
     rt().spawn(async {
         let g = GS.lock().await;
-        if let Some((proxy, session, _)) = g.as_ref() {
-            if let Err(e) = proxy.configure_shortcuts(session, None, Default::default()).await {
-                eprintln!("open-clipboard: cannot open shortcut settings: {e}");
-            }
+        if let Some((proxy, session, _)) = g.as_ref()
+            && let Err(e) = proxy.configure_shortcuts(session, None, Default::default()).await
+        {
+            eprintln!("open-clipboard: cannot open shortcut settings: {e}");
         }
     });
 }

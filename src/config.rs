@@ -112,6 +112,31 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
+/// Writes `bytes` to `path` atomically via a sibling `.tmp` file.
+/// When `private` is true, creates the temp file with `0600` permissions on Unix right away.
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
 impl Config {
     /// Loads the config and returns whether the first-run system-tray notice should be shown.
     pub fn load() -> (Self, bool) {
@@ -148,7 +173,7 @@ impl Config {
 
     pub fn save(&self) {
         let path = config_dir().join("config.json");
-        let _ = std::fs::write(path, serde_json::to_vec_pretty(self).unwrap_or_default());
+        let _ = write_atomic(&path, &serde_json::to_vec_pretty(self).unwrap_or_default(), false);
     }
 }
 

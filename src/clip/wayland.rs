@@ -284,11 +284,9 @@ impl Dispatch<Device, ()> for State {
                 st.mimes.insert(id.id(), Vec::new());
             }
             device::Event::Selection { id } => st.on_selection(id),
-            device::Event::PrimarySelection { id } => {
-                if let Some(o) = id {
-                    st.mimes.remove(&o.id());
-                    o.destroy();
-                }
+            device::Event::PrimarySelection { id: Some(o) } => {
+                st.mimes.remove(&o.id());
+                o.destroy();
             }
             device::Event::Finished => eprintln!("open-clipboard: data-control device finished"),
             _ => {}

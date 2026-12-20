@@ -15,27 +15,27 @@ Because a clipboard manager sees almost everything you copy, `open-clipboard` is
 
 ### 2. Data at Rest & Credential Storage
 - **OS credential store for API keys**: GIPHY and KLIPY API keys are stored exclusively in the operating system's credential manager via `keyring` (**Windows Credential Manager** on Windows; **Secret Service / KWallet / GNOME Keyring** on Linux). Keys are never written to `config.json` and are never displayed again in plain text in the UI.
-- **Windows DPAPI encryption**: on Windows, `history.bin` is encrypted per-user with the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN` and an `OCDP` header). Legacy unencrypted files are migrated automatically on the next save.
-- **Restrictive Unix permissions**:
+- **Windows DPAPI encryption (fail-closed)**: on Windows, `history.bin` is encrypted per-user with the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN` and an `OCDP` header). Legacy unencrypted files are migrated automatically on the next save; if DPAPI encryption ever fails, `open-clipboard` logs an error and refuses to fall back to plaintext.
+- **Restrictive Unix permissions & atomic writes**:
   - Data directory (`~/.local/share/open-clipboard/`): created and enforced as `0700` (owner-only).
-  - Sensitive files (`history.bin`, `portal-restore-token`): written atomically via temporary file + `rename` with `0600` permissions (owner read/write only).
+  - Sensitive files (`history.bin`, `portal-restore-token`, `recent.json`, `recent_gifs.json`, `gif_rate_limits.json`): written atomically via temporary file + `rename` and created directly with `0600` permissions (`OpenOptionsExt::mode(0o600)`) on Unix. `config.json` is also written atomically.
 - **Ordered atomic writes**: history snapshots are written on a dedicated serialized writer thread with an explicit `flush()` on application exit to prevent concurrent write races or partially written files.
 
 ### 3. Local IPC Hardening
 - **Owner-only Unix socket**: on Linux/Unix, the single-instance IPC socket is created inside `$XDG_RUNTIME_DIR` (falling back to the `0700` data directory) with `0600` permissions — never in a world-accessible abstract namespace or shared `/tmp` directory.
-- **Per-user Windows local socket**: on Windows, the local socket is scoped to the current user (`open-clipboard-<USERNAME>.sock`).
-- **Timeouts, size cap & command allowlist**: IPC connections enforce 500 ms read/write timeouts (Unix) and a strict 128-byte payload limit (`MAX_CMD_BYTES`). Only four fixed control commands (`toggle`/`clipboard`, `emoji`, `settings`, `quit`) are accepted; all other input is ignored.
+- **Owner-only Windows named pipe**: on Windows, the local named pipe is named using the current user's actual SID (`open-clipboard-<SID>.sock`) and protected with an explicit SDDL security descriptor (`D:P(A;;GA;;;<SID>)(A;;GA;;;SY)`) granting access only to the current user and SYSTEM.
+- **Timeouts, size cap & command allowlist**: IPC connections on both Unix and Windows enforce a 500 ms read timeout and a strict 128-byte payload limit (`MAX_CMD_BYTES`). Only four fixed control commands (`toggle`/`clipboard`, `emoji`, `settings`, `quit`) are accepted; all other input is ignored.
 
 ### 4. Network & Remote Media Hardening (GIFs)
-- **HTTPS-only**: API endpoints (`https://api.giphy.com`, `https://api.klipy.com`) and all returned GIF preview/download URLs are strictly validated to start with `https://`. Environment-variable base URL overrides (`OC_GIPHY_BASE`, `OC_KLIPY_BASE`) exist only in `#[cfg(test)]` builds and are compiled out of release binaries.
+- **HTTPS-only & host allowlist**: API endpoints (`https://api.giphy.com`, `https://api.klipy.com`) and all returned GIF preview/download URLs are strictly validated to use `https://` on GIPHY or KLIPY domains (`giphy.com`, `klipy.com`, `klipy.co` and subdomains, with no userinfo or custom ports). HTTP redirects are capped at 3 and enforced HTTPS-only. Environment-variable base URL overrides (`OC_GIPHY_BASE`, `OC_KLIPY_BASE`) exist only in `#[cfg(test)]` builds and are compiled out of release binaries.
 - **TLS verification & timeouts**: all HTTP requests use standard TLS verification (SChannel / `PlatformVerifier` on Windows; system roots on Linux) with a 20-second global timeout.
-- **Path-traversal prevention**: GIF IDs are sanitized to ASCII alphanumeric characters (maximum 64 characters) both when parsing API responses and again before writing to the cache folder, protecting against tampered `recent_gifs.json` files on disk.
+- **Path-traversal & payload validation**: GIF IDs are sanitized to ASCII alphanumeric characters (maximum 64 characters) both when parsing API responses and again before writing to the cache folder, protecting against tampered `recent_gifs.json` files on disk. Downloaded GIFs are validated to start with `GIF87a`/`GIF89a` magic bytes before being written atomically to the cache.
 - **Decompression-bomb & disk-usage limits**:
   - HTTP response bodies capped at **32 MiB**.
   - GIF preview decoding bounded to **2048×2048 px**, **64 MiB** allocator limit, and **80 frames**.
-  - Clipboard image decoding bounded to **8192×8192 px** and **128 MiB** allocator limit.
+  - Clipboard text/image capture and decoding bounded on **all platforms** (Wayland, X11, Windows) to **64 MiB** payloads, **8192×8192 px**, and **128 MiB** allocator limit.
   - Disk cache automatically pruned to the **40** most recently used GIF files.
-- **Secret redaction in debug logs**: `OC_DEBUG` logging avoids printing API keys or sensitive credentials.
+- **Secret redaction**: API keys are redacted from HTTP error strings before display, and `OC_DEBUG` logging excludes credentials and clipboard/paste payloads.
 
 ### 5. OS & Desktop Integration Hardening
 - **Bounded Wayland clipboard I/O**: Wayland pipe reads are capped at **64 MiB** (`MAX_BYTES`), and concurrent clipboard pipe reader/writer threads are capped at **8** (`MAX_IO_THREADS`) to prevent a misbehaving or malicious application from exhausting threads or memory.
@@ -43,7 +43,8 @@ Because a clipboard manager sees almost everything you copy, `open-clipboard` is
 - **Safe `.desktop` & KWin config writes**:
   - `.desktop` `Exec=` paths escape `"`, `\`, `$`, and `` ` `` and strip control characters (`\n`, `\r`, `\0`).
   - KDE `kwinrulesrc` updates are written atomically via temp file + `rename`.
-- **Memory safety**: written in Rust; the small `unsafe` FFI surface (Win32 clipboard, DPAPI, hotkeys, and X11 atom queries) is kept minimal and bounds-checked (including validating `GlobalSize` before reading Windows clipboard memory).
+- **Debug-only font override**: `OC_SIP_FONT` is compiled only in debug builds, never in release binaries.
+- **Memory safety**: written in Rust; the small `unsafe` FFI surface (Win32 clipboard, DPAPI, SID/SDDL, monitor queries, hotkeys, and `libc::poll`) is kept minimal and bounds-checked (including validating `GlobalSize` before reading Windows clipboard memory).
 
 ---
 

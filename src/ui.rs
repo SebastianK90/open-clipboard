@@ -16,6 +16,9 @@ use iced::{Alignment, Background, Border, Color, Element, Event, Length, Size, S
 use std::collections::HashMap;
 
 const SEARCH: Id = Id::new("search");
+const GIF_KEY_INPUT: Id = Id::new("gif_key");
+const RATE_MAX_INPUT: Id = Id::new("rate_max");
+const RATE_WIN_INPUT: Id = Id::new("rate_win");
 const LIST: Id = Id::new("list");
 /// Bumped on every emoji insert or new clipboard copy so stale 400ms restore timers cancel.
 static RESTORE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -59,6 +62,7 @@ pub enum Setting {
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    #[cfg_attr(all(not(windows), not(debug_assertions)), allow(dead_code))]
     SipFont(bool),
     App(AppEvent),
     Window(window::Id, window::Event),
@@ -106,6 +110,7 @@ pub enum Message {
     GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
     Tick,
     Pasted(Option<String>),
+    SettingsPaste(u8, String),
     /// Typed text of the "max. requests" / "time window" fields.
     RateInput(bool, String),
 }
@@ -310,9 +315,8 @@ fn sections(app: &App) -> Vec<(&'static str, Kind, Vec<&'static Entry>)> {
         out.push((t("Zuletzt verwendet", "Recently used"), kind, r));
     }
     let groups = match kind {
-        Kind::Emoji => 1, // like Windows: recents, then smileys; the category bar reaches the rest
+        Kind::Emoji | Kind::Symbol => 1, // like Windows: recents + first category; the category bar reaches the rest
         Kind::Kaomoji => KAOMOJI_GROUPS.len(),
-        Kind::Symbol => SYMBOL_GROUPS.len(),
     };
     for g in 0..groups {
         out.push((group_name(kind, g), kind, all(kind).filter(|e| e.group == g).collect()));
@@ -368,7 +372,7 @@ impl App {
     }
 
     fn save_recent(&self) {
-        let _ = std::fs::write(recent_path(), serde_json::to_vec(&self.recent).unwrap_or_default());
+        let _ = crate::config::write_atomic(&recent_path(), &serde_json::to_vec(&self.recent).unwrap_or_default(), true);
     }
 
     fn open(&mut self, panel: Panel) -> Task<Message> {
@@ -637,7 +641,7 @@ impl App {
         if std::env::var_os("OC_DEBUG").is_some()
             && !matches!(
                 msg,
-                Message::Thumb(..) | Message::GifKey(..) | Message::GifKeyInput(..) | Message::App(AppEvent::Clipboard(..)) | Message::Pasted(..)
+                Message::Thumb(..) | Message::GifKey(..) | Message::GifKeyInput(..) | Message::App(AppEvent::Clipboard(..)) | Message::Pasted(..) | Message::SettingsPaste(..)
             )
         {
             eprintln!("[ui] {msg:?}");
@@ -675,22 +679,22 @@ impl App {
                 if !self.cfg.clipboard_enabled {
                     return Task::none();
                 }
-                let t = thumb_task(0, &c);
+                let is_img = matches!(c, Content::Image { .. });
                 if self.history.add(c, self.cfg.max_items) {
                     self.thumbs.retain(|id, _| self.history.get(*id).is_some());
                     self.save_history();
                     let top = &self.history.items[0];
-                    if t.is_some() && !self.thumbs.contains_key(&top.id) {
+                    if is_img && !self.thumbs.contains_key(&top.id) {
                         return thumb_task(top.id, &top.content).unwrap_or_else(Task::none);
                     }
                 }
                 Task::none()
             }
             Message::App(AppEvent::ClipboardCleared) => {
-                if self.cfg.restore_empty_clipboard {
-                    if let Some(top) = self.history.items.first() {
-                        clip::set(&top.content, false);
-                    }
+                if self.cfg.restore_empty_clipboard
+                    && let Some(top) = self.history.items.first()
+                {
+                    clip::set(&top.content, false);
                 }
                 Task::none()
             }
@@ -903,7 +907,7 @@ impl App {
                 self.gif_recent.retain(|r| r.id != g.id);
                 self.gif_recent.insert(0, g.clone());
                 self.gif_recent.truncate(MAX_RECENT);
-                let _ = std::fs::write(recent_gifs_path(), serde_json::to_vec(&self.gif_recent).unwrap_or_default());
+                let _ = crate::config::write_atomic(&recent_gifs_path(), &serde_json::to_vec(&self.gif_recent).unwrap_or_default(), true);
                 self.gif_status = Some(t("GIF wird geladen …", "Loading GIF …").into());
                 Task::perform(gifs::download(g), Message::GifReady)
             }
@@ -920,15 +924,35 @@ impl App {
             },
             Message::Tick => Task::none(),
             Message::Pasted(Some(text)) => {
-                let text = text.trim_end_matches(['\r', '\n']);
+                let text = text.trim_end_matches(['\r', '\n']).to_string();
                 if self.tab == Tab::Settings {
-                    self.gif_input.push_str(text.trim());
-                    return Task::none();
+                    let t1 = text.clone();
+                    let t2 = text.clone();
+                    return Task::batch([
+                        operation::is_focused(GIF_KEY_INPUT).then(move |f| if f { Task::done(Message::SettingsPaste(0, t1.clone())) } else { Task::none() }),
+                        operation::is_focused(RATE_MAX_INPUT).then(move |f| if f { Task::done(Message::SettingsPaste(1, t2.clone())) } else { Task::none() }),
+                        operation::is_focused(RATE_WIN_INPUT).then(move |f| if f { Task::done(Message::SettingsPaste(2, text.clone())) } else { Task::none() }),
+                    ]);
                 }
                 let q = format!("{}{text}", self.query);
                 self.update(Message::Query(q)).chain(operation::move_cursor_to_end(SEARCH))
             }
             Message::Pasted(None) => Task::none(),
+            Message::SettingsPaste(field, text) => match field {
+                0 => {
+                    self.gif_input.push_str(text.trim());
+                    Task::none()
+                }
+                1 => {
+                    let s = format!("{}{}", self.rate_inputs.0, text.trim());
+                    self.update(Message::RateInput(true, s))
+                }
+                2 => {
+                    let s = format!("{}{}", self.rate_inputs.1, text.trim());
+                    self.update(Message::RateInput(false, s))
+                }
+                _ => Task::none(),
+            },
             Message::RateInput(max, s) => {
                 let s: String = s.chars().filter(char::is_ascii_digit).take(6).collect();
                 // Only whole numbers above 0 are applied; an empty or 0 field keeps the last value.
@@ -1062,7 +1086,7 @@ impl App {
                 self.selected = 0;
                 operation::focus(SEARCH).chain(operation::move_cursor_to_end(SEARCH))
             }
-            Key::Character(c) if mods.control() && c.as_str() == "p" && self.tab == Tab::Clipboard => {
+            Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("p") && self.tab == Tab::Clipboard => {
                 let id = history_view_items(self).get(self.selected).map(|i| i.id);
                 id.map_or(Task::none(), |id| self.update(Message::Pin(id)))
             }
@@ -1250,6 +1274,7 @@ impl App {
         });
         // Arrows only show up once the bar has been scrolled, as in Windows.
         let (off, max) = self.cat_scroll;
+        let may_overflow = max == 0.0 && ((kind == Kind::Kaomoji && self.cfg.width < 620.0) || (kind == Kind::Symbol && self.cfg.width < 1100.0));
         let dark = self.look.dark;
         let arrow = |glyph: char, fallback: &'static str, step: f32, show: bool| -> Element<'_, Message> {
             if !show {
@@ -1264,7 +1289,7 @@ impl App {
         let arrows = row![
             arrow('\u{EDD9}', "◀", -150.0, off > 0.5),
             iced::widget::space::horizontal(),
-            arrow('\u{EDDA}', "▶", 150.0, off > 0.5 && off < max - 0.5),
+            arrow('\u{EDDA}', "▶", 150.0, (max > 0.5 && off < max - 0.5) || may_overflow),
         ]
         .height(Length::Fill)
         .align_y(Alignment::Center);
@@ -1390,7 +1415,7 @@ impl App {
             grid = grid.push(text(t("Keine Treffer.", "No results.")).size(13));
         }
         for (title, kind, list) in secs {
-            let jump = (self.tab == Tab::Home && self.query.is_empty()).then(|| match kind {
+            let jump = (self.tab == Tab::Home && self.query.is_empty()).then_some(match kind {
                 Kind::Emoji => Tab::Emoji,
                 Kind::Kaomoji => Tab::Kaomoji,
                 Kind::Symbol => Tab::Symbols,
@@ -1513,7 +1538,7 @@ impl App {
     fn tone_button(&self) -> Element<'_, Message> {
         let tone = self.cfg.skin_tone as usize % SKIN_TONES.len();
         let b = button(emoji_text(SKIN_TONES[tone]).size(16)).padding([2, 6]).style(subtle_button).on_press(Message::SkinTone(((tone + 1) % SKIN_TONES.len()) as u8));
-        with_tip(b, t("Hautton", "Skin tone"), iced::widget::tooltip::Position::Left).into()
+        with_tip(b, t("Hautton", "Skin tone"), iced::widget::tooltip::Position::Left)
     }
 
     fn cell(&self, e: &'static Entry, tone: u8, selected: bool) -> Element<'_, Message> {
@@ -1626,6 +1651,7 @@ impl App {
                 row![
                     text(t("API-Key", "API key")).width(Length::Fixed(130.0)),
                     text_input(if stored { t("Neuer Key ersetzt den alten", "A new key replaces the old one") } else { t("API-Key eingeben", "Enter API key") }, &self.gif_input)
+                        .id(GIF_KEY_INPUT)
                         .secure(true)
                         .size(12)
                         .on_input(Message::GifKeyInput)
@@ -1656,7 +1682,7 @@ impl App {
             .push(
                 row![
                     text(t("Max. Anfragen", "Max. requests")).width(Length::Fixed(130.0)),
-                    text_input("100", &self.rate_inputs.0).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(true, s)),
+                    text_input("100", &self.rate_inputs.0).id(RATE_MAX_INPUT).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(true, s)),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -1664,7 +1690,7 @@ impl App {
             .push(
                 row![
                     text(t("Zeitfenster", "Time window")).width(Length::Fixed(130.0)),
-                    text_input("60", &self.rate_inputs.1).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(false, s)),
+                    text_input("60", &self.rate_inputs.1).id(RATE_WIN_INPUT).size(12).width(Length::Fixed(80.0)).on_input(|s| Message::RateInput(false, s)),
                     text(t("Min.", "min")).size(12),
                 ]
                 .spacing(8)
@@ -1833,11 +1859,11 @@ fn split_text_runs(s: &str, emoji_mode: EmojiSplit, split_latin_ascii: bool) -> 
         } else {
             SpanFont::Default
         };
-        if let Some((buf, prev)) = runs.last_mut() {
-            if *prev == kind {
-                buf.push(ch);
-                continue;
-            }
+        if let Some((buf, prev)) = runs.last_mut()
+            && *prev == kind
+        {
+            buf.push(ch);
+            continue;
         }
         runs.push((ch.to_string(), kind));
     }
@@ -2068,13 +2094,17 @@ fn load_sip_font() -> Task<Message> {
         Err(_) => Task::none(),
     }
 }
-/// Elsewhere only for testing the Windows look: OC_SIP_FONT=/path/to/EmojiSIPIcons.ttf.
-#[cfg(not(windows))]
+/// Elsewhere only in debug builds for testing the Windows look: OC_SIP_FONT=/path/to/EmojiSIPIcons.ttf.
+#[cfg(all(not(windows), debug_assertions))]
 fn load_sip_font() -> Task<Message> {
     match std::env::var_os("OC_SIP_FONT").map(std::fs::read) {
         Some(Ok(bytes)) => iced::font::load(bytes).map(|r| Message::SipFont(r.is_ok())),
         _ => Task::none(),
     }
+}
+#[cfg(all(not(windows), not(debug_assertions)))]
+fn load_sip_font() -> Task<Message> {
+    Task::none()
 }
 
 static SIP_FONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2123,7 +2153,7 @@ fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, acce
         .padding([6, 10])
         .style(subtle_button)
         .on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
 }
 
 /// An icon from the Win+V panel's own font (see sip_font) where Windows has it, else the usual icon.
@@ -2136,12 +2166,12 @@ fn sip_icon(icon: Ico, glyph: char, size: f32) -> Element<'static, Message> {
 
 fn icon_button_sip(icon: Ico, glyph: char, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
     let b = button(sip_icon(icon, glyph, size)).padding(6).style(subtle_button).on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
 }
 
 fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
     let b = button(svg_icon(icon, size)).padding(6).style(subtle_button).on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom).into()
+    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
 }
 
 /// The clipboard shortcut drawn as key caps next to the title.
@@ -2262,17 +2292,51 @@ fn card_button(t: &Theme, status: button::Status, dark: bool, selected: bool) ->
     }
 }
 
-/// Windows: open at the mouse cursor like Win+V. Elsewhere the window manager places it.
+/// Windows: open at the mouse cursor inside the active monitor's work area (handling
+/// multi-monitor negative coordinates and HiDPI scaling). Elsewhere the WM places it.
 fn position() -> window::Position {
     #[cfg(windows)]
     unsafe {
-        let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+        let mut p = POINT { x: 0, y: 0 };
         if windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) != 0 {
-            CURSOR.store(((p.x as i64) << 32) | (p.y as u32 as i64), std::sync::atomic::Ordering::Relaxed);
+            let empty_rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: empty_rect, rcWork: empty_rect, dwFlags: 0 };
+            let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+            let has_work = !mon.is_null() && GetMonitorInfoW(mon, &mut mi) != 0;
+            let mut pmi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: empty_rect, rcWork: empty_rect, dwFlags: 0 };
+            let pmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            let primary_width = if !pmon.is_null() && GetMonitorInfoW(pmon, &mut pmi) != 0 {
+                (pmi.rcMonitor.right - pmi.rcMonitor.left).max(1)
+            } else {
+                0
+            };
+            let work = if has_work { mi.rcWork } else { pmi.rcWork };
+            *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(WinPlacement {
+                cursor_x: p.x,
+                cursor_y: p.y,
+                work_left: work.left,
+                work_top: work.top,
+                work_right: work.right,
+                work_bottom: work.bottom,
+                primary_width,
+            });
             return window::Position::SpecificWith(|win, screen| {
-                let v = CURSOR.load(std::sync::atomic::Ordering::Relaxed);
-                let (x, y) = ((v >> 32) as i32 as f32, v as i32 as f32);
-                iced::Point::new(x.min(screen.width - win.width).max(0.0), y.min(screen.height - win.height).max(0.0))
+                let Some(pl) = *PLACEMENT.lock().unwrap_or_else(|e| e.into_inner()) else {
+                    return iced::Point::ORIGIN;
+                };
+                let scale = if pl.primary_width > 0 && screen.width > 0.0 {
+                    (pl.primary_width as f32 / screen.width).clamp(0.5, 4.0)
+                } else {
+                    1.0
+                };
+                let (win_w, win_h) = (win.width * scale, win.height * scale);
+                let max_x = (pl.work_right as f32 - win_w).max(pl.work_left as f32);
+                let max_y = (pl.work_bottom as f32 - win_h).max(pl.work_top as f32);
+                let x = (pl.cursor_x as f32).clamp(pl.work_left as f32, max_x);
+                let y = (pl.cursor_y as f32).clamp(pl.work_top as f32, max_y);
+                iced::Point::new(x / scale, y / scale)
             });
         }
     }
@@ -2280,4 +2344,16 @@ fn position() -> window::Position {
 }
 
 #[cfg(windows)]
-static CURSOR: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+#[derive(Clone, Copy)]
+struct WinPlacement {
+    cursor_x: i32,
+    cursor_y: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+    primary_width: i32,
+}
+
+#[cfg(windows)]
+static PLACEMENT: std::sync::Mutex<Option<WinPlacement>> = std::sync::Mutex::new(None);

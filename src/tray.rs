@@ -111,7 +111,7 @@ impl ksni::Tray for LinuxTray {
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let (mut data, w, h) = rgba();
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             px.rotate_right(1); // RGBA -> ARGB
         }
         vec![ksni::Icon { width: w as i32, height: h as i32, data }]
