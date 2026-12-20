@@ -75,8 +75,8 @@ impl Default for Config {
         Self {
             clipboard_enabled: true,
             emoji_enabled: true,
-            hotkey_clipboard: if cfg!(windows) { "Ctrl+Alt+V" } else { "Super+V" }.into(),
-            hotkey_emoji: if cfg!(windows) { "Ctrl+Alt+Period" } else { "Super+Period" }.into(),
+            hotkey_clipboard: if cfg!(windows) { "Super+Alt+V" } else { "Super+V" }.into(),
+            hotkey_emoji: if cfg!(windows) { "Super+Alt+Period" } else { "Super+Period" }.into(),
             max_items: 50,
             persist_history: false,
             auto_paste: true,

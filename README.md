@@ -1,6 +1,6 @@
 # open-clipboard
 
-A fast, lightweight clipboard history (**Ctrl+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Ctrl+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
+A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
 
 Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **6 languages** (English, German, Czech, French, Italian, and Japanese).
 
@@ -112,7 +112,7 @@ Download the latest release from the [Releases page](https://github.com/Sebastia
 
 ### Windows
 
-1. Run `open-clipboard.exe`. Default shortcuts are **`Ctrl+Alt+V`** (clipboard history) and **`Ctrl+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to any other combination anytime in **Settings → Shortcuts**.
+1. Run `open-clipboard.exe`. Default shortcuts are **`Win+Alt+V`** (clipboard history) and **`Win+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to any other combination anytime in **Settings → Shortcuts**.
 2. *(Optional)* Enable autostart:
    ```cmd
    open-clipboard.exe autostart on
