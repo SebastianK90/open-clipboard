@@ -10,6 +10,7 @@ mod hotkey;
 mod i18n;
 mod ipc;
 mod paste;
+mod placement;
 mod system;
 #[cfg(target_os = "linux")]
 mod portal;
@@ -68,7 +69,7 @@ fn run() {
     if let Err(e) = ipc::serve() {
         eprintln!("open-clipboard: IPC unavailable: {e}");
     }
-    integration::install();
+    integration::install(&cfg);
     catalog::preload();
     clip::start(cfg.restore_empty_clipboard);
     #[cfg(target_os = "linux")]
@@ -94,7 +95,7 @@ fn run() {
 }
 
 /// Desktop integration: .desktop file (needed by the Wayland portals) and autostart.
-mod integration {
+pub(crate) mod integration {
     #[cfg(target_os = "linux")]
     fn exe() -> String {
         // Inside an AppImage, $APPIMAGE is the stable path; current_exe is a temp mount.
@@ -129,7 +130,7 @@ mod integration {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn install() {
+    pub fn install(cfg: &crate::config::Config) {
         if let Some(dir) = dirs::data_dir().map(|d| d.join("applications")) {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join(format!("{}.desktop", crate::portal::APP_ID)), desktop_entry(false));
@@ -138,86 +139,430 @@ mod integration {
         if let Some(p) = autostart_path().filter(|p| p.exists()) {
             let _ = std::fs::write(p, desktop_entry(true));
         }
-        kwin_remember_position();
+        sync_kwin_position(cfg.window_position, (cfg.width, cfg.height), None);
     }
 
-    /// Wayland apps can't place their own windows. On KDE a window rule makes KWin
-    /// reopen the panel where the user last moved it.
     #[cfg(target_os = "linux")]
-    fn kwin_remember_position() {
+    static KWIN_RULES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Wayland apps can't place their own windows. On KDE a KWin window rule implements
+    /// Mouse (under mouse, default), Centered, Tray (bottom-right), and Last (remembered).
+    #[cfg(target_os = "linux")]
+    pub fn sync_kwin_position(mode: crate::config::WindowPosition, win_size: (f32, f32), fallback_screen: Option<(f32, f32)>) {
         if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE")) {
             return;
         }
+        let tray_xy = if mode == crate::config::WindowPosition::Tray {
+            let area = crate::placement::kde_primary_work_area().or_else(|| {
+                fallback_screen.map(|(w, h)| crate::placement::WorkArea {
+                    x: 0,
+                    y: 0,
+                    width: w.round().max(1.0) as u32,
+                    height: (h - 48.0).round().max(1.0) as u32,
+                })
+            });
+            area.map(|a| {
+                let size = (win_size.0.round().max(1.0) as u32, win_size.1.round().max(1.0) as u32);
+                crate::placement::place_panel(crate::config::WindowPosition::Tray, None, a, size, crate::placement::TrayCorner::BottomRight, 12)
+            })
+        } else {
+            None
+        };
         let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else { return };
+        let _guard = KWIN_RULES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let Some(new) = add_kwin_rule(&old) else { return };
-        let tmp = path.with_extension("open-clipboard.tmp");
-        if std::fs::write(&tmp, new).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        let Some(new) = sync_kwin_rules(&old, mode, tray_xy) else { return };
+        if crate::config::write_atomic(&path, new.as_bytes(), false).is_ok() {
             let _ = std::process::Command::new("dbus-send")
                 .args(["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
                 .status();
+            *LAST_RECONFIGURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         }
     }
 
-    /// Adds our KWin window rules (remember main panel position, center welcome dialog) to a kwinrulesrc;
-    /// None if all rules are already present.
+    /// Parsed `~/.config/kwinrulesrc` supporting both Plasma <= 6.4 (`count=` + `rules=`)
+    /// and Plasma 6.5+ (`Order=`), preserving every unrelated rule and section.
     #[cfg(target_os = "linux")]
-    pub(crate) fn add_kwin_rule(old: &str) -> Option<String> {
-        let app_id = crate::portal::APP_ID;
-        let desired = [
-            (
-                "open-clipboard-position",
-                format!(
-                    "[open-clipboard-position]\nDescription=open-clipboard panel position\nwmclass={app_id}\nwmclassmatch=1\nposition=0,0\npositionrule=4\n"
-                ),
-            ),
-            (
-                "open-clipboard-welcome",
-                format!(
-                    "[open-clipboard-welcome]\nDescription=open-clipboard welcome dialog\nwmclass={app_id}.welcome\nwmclassmatch=1\nplacement=5\nplacementrule=2\n"
-                ),
-            ),
-        ];
-        let missing: Vec<_> = desired.iter().filter(|(id, _)| !old.contains(&format!("[{id}]"))).collect();
-        if missing.is_empty() {
+    struct KwinRulesDoc {
+        uses_order: bool,
+        order: Vec<String>,
+        general_extra: Vec<String>,
+        sections: Vec<(String, Vec<String>)>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl KwinRulesDoc {
+        fn parse(raw: &str) -> Self {
+            let mut uses_order = false;
+            let mut order: Vec<String> = Vec::new();
+            let mut general_extra: Vec<String> = Vec::new();
+            let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+            let mut cur_name: Option<String> = None;
+            let mut cur_lines: Vec<String> = Vec::new();
+
+            let flush = |name: Option<String>,
+                         lines: &mut Vec<String>,
+                         uses_order: &mut bool,
+                         order: &mut Vec<String>,
+                         general_extra: &mut Vec<String>,
+                         sections: &mut Vec<(String, Vec<String>)>| {
+                let Some(name) = name else {
+                    lines.clear();
+                    return;
+                };
+                while lines.last().is_some_and(|l| l.is_empty()) {
+                    lines.pop();
+                }
+                if name == "General" {
+                    for line in lines.iter() {
+                        if let Some(r) = line.strip_prefix("Order=") {
+                            *uses_order = true;
+                            *order = r.split(',').filter(|r| !r.is_empty()).map(String::from).collect();
+                        } else if let Some(r) = line.strip_prefix("rules=") {
+                            if !*uses_order {
+                                *order = r.split(',').filter(|r| !r.is_empty()).map(String::from).collect();
+                            }
+                        } else if !line.starts_with("count=") && !line.is_empty() {
+                            general_extra.push(line.clone());
+                        }
+                    }
+                } else {
+                    sections.push((name, std::mem::take(lines)));
+                }
+                lines.clear();
+            };
+
+            for line in raw.lines() {
+                if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    flush(cur_name.take(), &mut cur_lines, &mut uses_order, &mut order, &mut general_extra, &mut sections);
+                    cur_name = Some(name.to_string());
+                } else {
+                    cur_lines.push(line.to_string());
+                }
+            }
+            flush(cur_name.take(), &mut cur_lines, &mut uses_order, &mut order, &mut general_extra, &mut sections);
+
+            // Keep every existing rule group listed in `order` so KWin never purges stray groups.
+            for (name, _) in &sections {
+                if !name.starts_with('$') && !order.iter().any(|r| r == name) {
+                    order.push(name.clone());
+                }
+            }
+            Self { uses_order, order, general_extra, sections }
+        }
+
+        fn section(&self, id: &str) -> Option<&[String]> {
+            self.sections.iter().find(|(n, _)| n == id).map(|(_, l)| l.as_slice())
+        }
+
+        fn val<'a>(lines: &'a [String], key: &str) -> Option<&'a str> {
+            lines.iter().find_map(|l| l.strip_prefix(key).and_then(|s| s.strip_prefix('=')))
+        }
+
+        fn in_order(&self, id: &str) -> bool {
+            self.order.iter().any(|r| r == id)
+        }
+
+        fn set_section(&mut self, id: &str, body: Vec<String>) {
+            if !self.in_order(id) {
+                self.order.push(id.into());
+            }
+            if let Some((_, existing)) = self.sections.iter_mut().find(|(n, _)| n == id) {
+                *existing = body;
+            } else {
+                self.sections.push((id.into(), body));
+            }
+        }
+
+        fn render(&self) -> String {
+            let mut out = String::from("[General]\n");
+            if self.uses_order {
+                out.push_str(&format!("Order={}\n", self.order.join(",")));
+            } else {
+                out.push_str(&format!("count={}\nrules={}\n", self.order.len(), self.order.join(",")));
+            }
+            for line in &self.general_extra {
+                out.push_str(line);
+                out.push('\n');
+            }
+            for (name, lines) in &self.sections {
+                out.push_str(&format!("\n[{name}]\n"));
+                for line in lines {
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            out
+        }
+    }
+
+    /// Ensures our KWin rules (`open-clipboard-position`, `open-clipboard-welcome`) match `mode`.
+    /// Returns `None` if `kwinrulesrc` already matches, preserving all unrelated rules and any
+    /// remembered `position=` written by KWin.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_kwin_rules(old: &str, mode: crate::config::WindowPosition, tray_xy: Option<(i32, i32)>) -> Option<String> {
+        use crate::config::WindowPosition;
+        const POS_ID: &str = "open-clipboard-position";
+        const WELCOME_ID: &str = "open-clipboard-welcome";
+
+        let mut doc = KwinRulesDoc::parse(old);
+        let existing_pos = doc.section(POS_ID);
+        let existing_pos_rule = existing_pos.and_then(|l| KwinRulesDoc::val(l, "positionrule")).map(String::from);
+        let existing_pos_xy = existing_pos
+            .and_then(|l| KwinRulesDoc::val(l, "position"))
+            .filter(|xy| *xy != "99999,99999")
+            .map(String::from);
+
+        let pos_matches = existing_pos.is_some_and(|l| match mode {
+            WindowPosition::Centered => {
+                KwinRulesDoc::val(l, "placement") == Some("5")
+                    && KwinRulesDoc::val(l, "placementrule") == Some("2")
+                    && KwinRulesDoc::val(l, "positionrule").is_none()
+            }
+            WindowPosition::Mouse => {
+                KwinRulesDoc::val(l, "placement") == Some("7")
+                    && KwinRulesDoc::val(l, "placementrule") == Some("2")
+                    && KwinRulesDoc::val(l, "positionrule").is_none()
+            }
+            WindowPosition::Tray => {
+                KwinRulesDoc::val(l, "positionrule") == Some("3")
+                    && KwinRulesDoc::val(l, "placementrule").is_none()
+                    && match tray_xy {
+                        Some((x, y)) => existing_pos_xy.as_deref() == Some(format!("{x},{y}").as_str()),
+                        None => existing_pos_xy.is_some(),
+                    }
+            }
+            WindowPosition::Last => {
+                KwinRulesDoc::val(l, "positionrule") == Some("4")
+                    && KwinRulesDoc::val(l, "placementrule").is_none()
+                    && existing_pos_xy.is_some()
+            }
+        });
+
+        let has_welcome = doc.section(WELCOME_ID).is_some() && doc.in_order(WELCOME_ID);
+        if pos_matches && has_welcome && doc.in_order(POS_ID) {
             return None;
         }
-        let mut rules: Vec<String> = Vec::new();
-        let mut out = String::new();
-        let mut in_general = false;
-        for line in old.lines() {
-            if line.starts_with('[') {
-                in_general = line == "[General]";
+
+        let app_id = crate::portal::APP_ID;
+        let mut pos_body = vec!["Description=open-clipboard panel position".into()];
+        match mode {
+            WindowPosition::Centered => {
+                pos_body.push("placement=5".into());
+                pos_body.push("placementrule=2".into());
             }
-            if in_general {
-                if let Some(r) = line.strip_prefix("rules=") {
-                    rules = r.split(',').filter(|r| !r.is_empty()).map(String::from).collect();
+            WindowPosition::Mouse => {
+                pos_body.push("placement=7".into());
+                pos_body.push("placementrule=2".into());
+            }
+            WindowPosition::Tray => {
+                let xy = tray_xy
+                    .map(|(x, y)| format!("{x},{y}"))
+                    .or_else(|| (existing_pos_rule.as_deref() == Some("3")).then_some(existing_pos_xy).flatten())?;
+                pos_body.push(format!("position={xy}"));
+                pos_body.push("positionrule=3".into());
+            }
+            WindowPosition::Last => {
+                let xy = (existing_pos_rule.as_deref() == Some("4"))
+                    .then_some(existing_pos_xy)
+                    .flatten()
+                    .unwrap_or_else(|| "0,0".into());
+                pos_body.push(format!("position={xy}"));
+                pos_body.push("positionrule=4".into());
+            }
+        }
+        pos_body.push(format!("wmclass={app_id}"));
+        pos_body.push("wmclassmatch=1".into());
+        doc.set_section(POS_ID, pos_body);
+
+        if !has_welcome {
+            doc.set_section(
+                WELCOME_ID,
+                vec![
+                    "Description=open-clipboard welcome dialog".into(),
+                    "placement=5".into(),
+                    "placementrule=2".into(),
+                    format!("wmclass={app_id}.welcome"),
+                    "wmclassmatch=1".into(),
+                ],
+            );
+        }
+        Some(doc.render())
+    }
+
+    /// Updates `[open-clipboard-reopen]` in `kwinrulesrc` so an auto-reopened panel opens at the
+    /// exact `(x, y)` it just closed from, without touching `[open-clipboard-position]` or other rules.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_kwin_reopen_rule(old: &str, xy: (i32, i32)) -> Option<String> {
+        const REOPEN_ID: &str = "open-clipboard-reopen";
+        let mut doc = KwinRulesDoc::parse(old);
+        let want_pos = format!("{},{}", xy.0, xy.1);
+        let matches = doc.section(REOPEN_ID).is_some_and(|l| {
+            KwinRulesDoc::val(l, "position") == Some(want_pos.as_str())
+                && KwinRulesDoc::val(l, "positionrule") == Some("3")
+                && KwinRulesDoc::val(l, "placementrule").is_none()
+        });
+        if matches && doc.in_order(REOPEN_ID) {
+            return None;
+        }
+        let app_id = crate::portal::APP_ID;
+        doc.set_section(
+            REOPEN_ID,
+            vec![
+                "Description=open-clipboard reopen position".into(),
+                format!("position={want_pos}"),
+                "positionrule=3".into(),
+                format!("wmclass={app_id}.reopen"),
+                "wmclassmatch=1".into(),
+            ],
+        );
+        Some(doc.render())
+    }
+
+    /// Result of capturing the open window's KWin geometry before closing for auto-reopen.
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy, Debug)]
+    pub struct KwinReopen {
+        pub use_reopen_id: bool,
+        /// Timestamp of the last `KWin.reconfigure` call (KWin reloads rules after a 200 ms timer
+        /// in `Workspace::reconfigure()`).
+        pub reconfigured_at: Option<std::time::Instant>,
+    }
+
+    #[cfg(target_os = "linux")]
+    static LAST_RECONFIGURE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+    // KWin's `dbusutils_p.h` marshals `int categoryRelevance` as `i32` (`a(sssida{sv})`) even though
+    // `org.kde.krunner1.xml` declares `u` (`a(sssuda{sv})`). Accept both across Plasma versions.
+    #[cfg(target_os = "linux")]
+    type RunnerMatchI = (String, String, String, i32, f64, std::collections::HashMap<String, zbus::OwnedVariant>);
+    #[cfg(target_os = "linux")]
+    type RunnerMatchU = (String, String, String, u32, f64, std::collections::HashMap<String, zbus::OwnedVariant>);
+
+    /// On KDE Plasma Wayland, captures our currently open panel's exact `(x, y)` via KWin D-Bus
+    /// (filtering strictly to our own app_id / pid) and updates `[open-clipboard-reopen]` so
+    /// "Reopen panel after inserting" returns to the exact same position.
+    #[cfg(target_os = "linux")]
+    pub async fn prepare_kwin_reopen() -> KwinReopen {
+        let none = KwinReopen { use_reopen_id: false, reconfigured_at: None };
+        if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            || !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"))
+        {
+            return none;
+        }
+        let debug = std::env::var_os("OC_DEBUG").is_some();
+        let fut = async {
+            use std::collections::HashMap;
+            use zbus::OwnedVariant;
+
+            let conn = match zbus::Connection::session().await {
+                Ok(c) => c,
+                Err(e) => {
+                    if debug {
+                        eprintln!("[kwin-reopen] session bus: {e}");
+                    }
+                    return none;
                 }
-                if line.starts_with("rules=") || line.starts_with("count=") || line == "[General]" {
+            };
+            let msg = match conn
+                .call_method(Some("org.kde.KWin"), "/WindowsRunner", Some("org.kde.krunner1"), "Match", &("open-clipboard",))
+                .await
+            {
+                Ok(m) => m,
+                Err(e) => {
+                    if debug {
+                        eprintln!("[kwin-reopen] WindowsRunner.Match: {e}");
+                    }
+                    return none;
+                }
+            };
+            let pairs: Vec<(String, String)> = if let Ok(rows) = msg.body().deserialize::<Vec<RunnerMatchI>>() {
+                rows.into_iter().map(|(k, c, ..)| (k, c)).collect()
+            } else if let Ok(rows) = msg.body().deserialize::<Vec<RunnerMatchU>>() {
+                rows.into_iter().map(|(k, c, ..)| (k, c)).collect()
+            } else {
+                if debug {
+                    eprintln!("[kwin-reopen] deserialize Match failed (sig {:?})", msg.header().signature());
+                }
+                return none;
+            };
+            let my_pid = std::process::id();
+            let app_id = crate::portal::APP_ID;
+            let reopen_id = format!("{app_id}.reopen");
+            let mut found = None;
+            for (key, caption) in pairs {
+                if !caption.starts_with("open-clipboard") {
                     continue;
                 }
+                let Some(uuid) = key.strip_prefix("0_") else { continue };
+                let Ok(reply) = conn.call_method(Some("org.kde.KWin"), "/KWin", Some("org.kde.KWin"), "getWindowInfo", &(uuid,)).await else {
+                    continue;
+                };
+                let Ok(info): Result<HashMap<String, OwnedVariant>, _> = reply.body().deserialize() else {
+                    continue;
+                };
+                // Plasma <= 6.3 omits `pid` from getWindowInfo; verify resourceClass always and pid when present.
+                let class_ok = info
+                    .get("resourceClass")
+                    .and_then(|v| String::try_from(v.try_clone().ok()?).ok())
+                    .is_some_and(|c| c.eq_ignore_ascii_case(app_id) || c.eq_ignore_ascii_case(&reopen_id));
+                let pid_ok = match info.get("pid") {
+                    Some(v) => {
+                        i32::try_from(v).ok().and_then(|p| u32::try_from(p).ok()) == Some(my_pid)
+                            || u32::try_from(v).ok() == Some(my_pid)
+                    }
+                    None => true,
+                };
+                if !class_ok || !pid_ok {
+                    continue;
+                }
+                let coord = |k: &str| -> Option<i32> {
+                    let v = info.get(k)?;
+                    if let Ok(f) = f64::try_from(v) {
+                        return f.is_finite().then_some(f.round() as i32);
+                    }
+                    if let Ok(i) = i32::try_from(v) {
+                        return Some(i);
+                    }
+                    i64::try_from(v).ok().and_then(|i| i32::try_from(i).ok())
+                };
+                if let (Some(x), Some(y)) = (coord("x"), coord("y")) {
+                    found = Some((x, y));
+                    break;
+                }
             }
-            out.push_str(line);
-            out.push('\n');
-        }
-        let mut added = String::new();
-        for (id, section) in missing {
-            if !rules.iter().any(|r| r == id) {
-                rules.push((*id).into());
+            let Some(xy) = found else {
+                if debug {
+                    eprintln!("[kwin-reopen] window not found for {app_id} (pid {my_pid})");
+                }
+                return none;
+            };
+            let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else {
+                return none;
+            };
+            let wrote = {
+                let _guard = KWIN_RULES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let old = std::fs::read_to_string(&path).unwrap_or_default();
+                if let Some(new) = sync_kwin_reopen_rule(&old, xy) {
+                    if crate::config::write_atomic(&path, new.as_bytes(), false).is_err() {
+                        return none;
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if wrote {
+                let _ = conn.call_method(Some("org.kde.KWin"), "/KWin", Some("org.kde.KWin"), "reconfigure", &()).await;
+                *LAST_RECONFIGURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
             }
-            if !added.is_empty() {
-                added.push('\n');
+            let reconfigured_at = *LAST_RECONFIGURE.lock().unwrap_or_else(|e| e.into_inner());
+            if debug {
+                eprintln!("[kwin-reopen] captured {xy:?}, since_reconf={:?}", reconfigured_at.map(|t| t.elapsed()));
             }
-            added.push_str(section);
-        }
-        Some(format!(
-            "[General]\ncount={}\nrules={}\n\n{}{}{}",
-            rules.len(),
-            rules.join(","),
-            out.trim_start(),
-            if out.trim().is_empty() { "" } else { "\n" },
-            added
-        ))
+            KwinReopen { use_reopen_id: true, reconfigured_at }
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(250), fut).await.unwrap_or(none)
     }
 
     #[cfg(target_os = "linux")]
@@ -237,7 +582,10 @@ mod integration {
     }
 
     #[cfg(windows)]
-    pub fn install() {}
+    pub fn install(_cfg: &crate::config::Config) {}
+
+    #[cfg(windows)]
+    pub fn sync_kwin_position(_mode: crate::config::WindowPosition, _win_size: (f32, f32), _fallback_screen: Option<(f32, f32)>) {}
 
     #[cfg(windows)]
     pub fn autostart(on: bool) -> Result<(), String> {
@@ -260,18 +608,77 @@ mod integration {
             if r == 0 || !on { Ok(()) } else { Err(format!("error {r}")) }
         }
     }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn runner_match_signatures() -> (String, String) {
+        use zbus::zvariant::Type;
+        (<Vec<RunnerMatchI> as Type>::SIGNATURE.to_string(), <Vec<RunnerMatchU> as Type>::SIGNATURE.to_string())
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use super::config::WindowPosition;
+    use super::integration::{runner_match_signatures, sync_kwin_reopen_rule, sync_kwin_rules};
+
     #[test]
-    fn kwin_rule_is_added_once() {
+    fn kwin_runner_match_signatures_cover_cpp_and_xml() {
+        assert_eq!(runner_match_signatures(), ("a(sssida{sv})".into(), "a(sssuda{sv})".into()));
+    }
+
+    #[test]
+    fn kwin_rules_sync_all_modes_and_preserve_unrelated_rules() {
         let old = "[General]\ncount=1\nrules=abc\n\n[abc]\nwmclass=foo\n";
-        let new = super::integration::add_kwin_rule(old).unwrap();
-        assert!(new.starts_with("[General]\ncount=3\nrules=abc,open-clipboard-position,open-clipboard-welcome\n"));
-        assert!(new.contains("[abc]\nwmclass=foo\n") && new.contains("positionrule=4") && new.contains("placement=5\nplacementrule=2"));
-        assert!(super::integration::add_kwin_rule(&new).is_none());
-        let fresh = super::integration::add_kwin_rule("").unwrap();
-        assert!(fresh.starts_with("[General]\ncount=2\nrules=open-clipboard-position,open-clipboard-welcome\n\n[open-clipboard-position]"));
+        // Mouse (default): Force Under Mouse (placement=7, placementrule=2)
+        let mouse = sync_kwin_rules(old, WindowPosition::Mouse, None).unwrap();
+        assert!(mouse.starts_with("[General]\ncount=3\nrules=abc,open-clipboard-position,open-clipboard-welcome\n"));
+        assert!(mouse.contains("[abc]\nwmclass=foo\n"));
+        assert!(mouse.contains("[open-clipboard-position]\nDescription=open-clipboard panel position\nplacement=7\nplacementrule=2\n"));
+        assert!(sync_kwin_rules(&mouse, WindowPosition::Mouse, None).is_none());
+
+        // Centered: Force Centered (placement=5, placementrule=2)
+        let centered = sync_kwin_rules(&mouse, WindowPosition::Centered, None).unwrap();
+        assert!(centered.contains("placement=5\nplacementrule=2\n"));
+        assert!(!centered.contains("positionrule="));
+        assert!(sync_kwin_rules(&centered, WindowPosition::Centered, None).is_none());
+
+        // Tray: Apply Initially (position=x,y, positionrule=3); skips if coordinates are unknown yet
+        assert!(sync_kwin_rules(&centered, WindowPosition::Tray, None).is_none());
+        let tray = sync_kwin_rules(&centered, WindowPosition::Tray, Some((1547, 620))).unwrap();
+        assert!(tray.contains("position=1547,620\npositionrule=3\n"));
+        assert!(sync_kwin_rules(&tray, WindowPosition::Tray, Some((1547, 620))).is_none());
+        assert!(sync_kwin_rules(&tray, WindowPosition::Tray, None).is_none());
+
+        // Last: Remember (positionrule=4), preserves KWin-saved position on subsequent syncs
+        let last = sync_kwin_rules(&tray, WindowPosition::Last, None).unwrap();
+        assert!(last.contains("position=0,0\npositionrule=4\n"));
+        let kwin_saved = last.replace("position=0,0", "position=420,310");
+        assert!(sync_kwin_rules(&kwin_saved, WindowPosition::Last, None).is_none());
+        assert!(kwin_saved.contains("[abc]\nwmclass=foo\n"));
+
+        // Reopen rule: tracks exact (x, y) on .reopen app_id without modifying main panel rule.
+        let with_reopen = sync_kwin_reopen_rule(&mouse, (640, 320)).unwrap();
+        assert!(with_reopen.starts_with("[General]\ncount=4\nrules=abc,open-clipboard-position,open-clipboard-welcome,open-clipboard-reopen\n"));
+        assert!(with_reopen.contains("[open-clipboard-position]\nDescription=open-clipboard panel position\nplacement=7\nplacementrule=2\n"));
+        assert!(with_reopen.contains("[open-clipboard-reopen]\nDescription=open-clipboard reopen position\nposition=640,320\npositionrule=3\nwmclass=io.github.open_clipboard.reopen\n"));
+        assert!(sync_kwin_reopen_rule(&with_reopen, (640, 320)).is_none());
+        let moved_reopen = sync_kwin_reopen_rule(&with_reopen, (800, 410)).unwrap();
+        assert!(moved_reopen.contains("position=800,410\npositionrule=3\n"));
+        // Updating the main position rule preserves [open-clipboard-reopen].
+        let after_mode_switch = sync_kwin_rules(&moved_reopen, WindowPosition::Centered, None).unwrap();
+        assert!(after_mode_switch.contains("[open-clipboard-reopen]\nDescription=open-clipboard reopen position\nposition=800,410\n"));
+    }
+
+    #[test]
+    fn kwin_rules_preserve_plasma_65_order_format() {
+        let plasma65 = "[General]\nOrder=abc,open-clipboard-position,open-clipboard-welcome\n\n[abc]\nwmclass=foo\n\n[open-clipboard-position]\nDescription=open-clipboard panel position\nplacement=7\nplacementrule=2\nwmclass=io.github.open_clipboard\nwmclassmatch=1\n\n[open-clipboard-welcome]\nDescription=open-clipboard welcome dialog\nplacement=5\nplacementrule=2\nwmclass=io.github.open_clipboard.welcome\nwmclassmatch=1\n";
+        assert!(sync_kwin_rules(plasma65, WindowPosition::Mouse, None).is_none());
+        // Updating reopen rule must keep Order= (never reset to count=/rules=) and keep all rules!
+        let with_reopen = sync_kwin_reopen_rule(plasma65, (670, 197)).unwrap();
+        assert!(with_reopen.starts_with("[General]\nOrder=abc,open-clipboard-position,open-clipboard-welcome,open-clipboard-reopen\n"));
+        assert!(!with_reopen.contains("rules="));
+        assert!(!with_reopen.contains("count="));
+        assert!(with_reopen.contains("[open-clipboard-position]\nDescription=open-clipboard panel position\nplacement=7\nplacementrule=2\n"));
+        assert!(with_reopen.contains("[open-clipboard-reopen]\nDescription=open-clipboard reopen position\nposition=670,197\npositionrule=3\n"));
     }
 }
