@@ -1,6 +1,6 @@
 # open-clipboard
 
-A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland, also works on X11).
+A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland and Cinnamon/X11).
 
 Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **6 languages** (English, German, Czech, French, Italian, and Japanese).
 
@@ -41,7 +41,7 @@ Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mod
 - **Auto-paste** types picks directly into the previously focused app and **restores your original clipboard** after inserting an emoji.
 - **Multi-pick**: `Shift+Click`, right-click, or `Shift+Enter` collects multiple items; a normal click or `Enter` inserts them all at once.
 - **Resizable & movable**: drag the title bar to move or the bottom-right corner (`◢`) to resize; window size (and position on KDE/X11/Windows) is remembered.
-- **System-native theme**: follows light/dark mode and accent color from Windows or KDE Plasma (`kdeglobals`).
+- **System-native theme**: follows light/dark mode and accent color from Windows, KDE Plasma (`kdeglobals`), and Cinnamon / GTK (`gsettings`, incl. Mint-Y / Mint-L accents).
 
 ---
 
@@ -63,7 +63,7 @@ Inside the panel:
 
 ## System Tray
 
-`open-clipboard` runs quietly in the background and lives in your system tray (Windows notification area or Linux StatusNotifierItem on KDE Plasma / GNOME with AppIndicator extension).
+`open-clipboard` runs quietly in the background and lives in your system tray (Windows notification area or Linux StatusNotifierItem on KDE Plasma, Cinnamon, or GNOME with AppIndicator extension).
 
 - **First-run notice**: the very first time you launch `open-clipboard`, a centered welcome dialog lets you know it runs in the background and can be reached via the tray icon.
 - **Left-click** on the tray icon opens the clipboard history.
