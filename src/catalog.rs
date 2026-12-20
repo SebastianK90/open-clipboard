@@ -63,13 +63,14 @@ const EMOJI_ORDER: &str = include_str!("emoji_order.txt");
 
 pub const SYMBOL_GROUPS: [(&str, &str); 7] =
     [("Satzzeichen", "Punctuation"), ("Währung", "Currency"), ("Pfeile", "Arrows"), ("Mathe", "Math"), ("Latein", "Latin"), ("Griechisch", "Greek"), ("Sonstige", "Other")];
-pub const KAOMOJI_GROUPS: [(&str, &str); 6] = [
+pub const KAOMOJI_GROUPS: [(&str, &str); 7] = [
     ("Klassische ASCII-Emoticons", "Classic ASCII emoticons"),
     ("Glücklich", "Happy"),
     ("Gruß", "Greeting"),
     ("Niedliches Verhalten", "Acting cute"),
     ("Traurig", "Sad"),
     ("Verärgert", "Angry"),
+    ("Überrascht/Sprachlos", "Surprised/Speechless"),
 ];
 
 /// "symbol keywords" per line, grouped by blank-line separated blocks matching SYMBOL_GROUPS.
@@ -677,6 +678,96 @@ o(一︿一+)o	angry verärgert wütend
 눈_눈	angry verärgert wütend
 (¬_¬ )	angry verärgert wütend
 (¬_¬\")	angry verärgert wütend
+
+w(ﾟДﾟ)w	surprised speechless überrascht sprachlos
+┗|｀O′|┛	surprised speechless überrascht sprachlos
+（⊙ｏ⊙）	surprised speechless überrascht sprachlos
+(＃°Д°)	surprised speechless überrascht sprachlos
+（*゜ー゜*）	surprised speechless überrascht sprachlos
+(。_。)	surprised speechless überrascht sprachlos
+...(*￣０￣)ノ	surprised speechless überrascht sprachlos
+＼（〇_ｏ）／	surprised speechless überrascht sprachlos
+o((⊙﹏⊙))o.	surprised speechless überrascht sprachlos
+(⊙ˍ⊙)	surprised speechless überrascht sprachlos
+(⊙_⊙)？	surprised speechless überrascht sprachlos
+(⊙_⊙;)	surprised speechless überrascht sprachlos
+(⊙_(⊙_⊙)_⊙)	surprised speechless überrascht sprachlos
+(⊙o⊙)	surprised speechless überrascht sprachlos
+⊙.☉	surprised speechless überrascht sprachlos
+¯\\(°_o)/¯	shrug surprised speechless überrascht sprachlos
+(´･ω･`)?	surprised speechless überrascht sprachlos
+(￣┰￣*)	surprised speechless überrascht sprachlos
+o(><；)oo	surprised speechless überrascht sprachlos
+Σ(っ °Д °;)っ	surprised speechless überrascht sprachlos
+∑( 口 ||	surprised speechless überrascht sprachlos
+┌(。Д。)┐	surprised speechless überrascht sprachlos
+(°ー°〃)	surprised speechless überrascht sprachlos
+ε=ε=ε=(~￣▽￣)~	surprised speechless überrascht sprachlos
+(￣m￣）	surprised speechless überrascht sprachlos
+(ノω<。)ノ))☆.。	surprised speechless überrascht sprachlos
+(ﾉ*･ω･)ﾉ	surprised speechless überrascht sprachlos
+(#`O′)	surprised speechless überrascht sprachlos
+щ(ʘ╻ʘ)щ	surprised speechless überrascht sprachlos
+（o´・ェ・｀o）	surprised speechless überrascht sprachlos
+(*Φ皿Φ*)	surprised speechless überrascht sprachlos
+(・∀・(・∀・(・∀・*)	surprised speechless überrascht sprachlos
+(○´･д･)ﾉ	surprised speechless überrascht sprachlos
+┬┴┬┴┤(･_├┬┴┬┴	surprised speechless überrascht sprachlos
+(o_ _)ﾉ	surprised speechless überrascht sprachlos
+(＠_＠;)	surprised speechless überrascht sprachlos
+ㄟ( ▔, ▔ )ㄏ	shrug surprised speechless überrascht sprachlos
+(￣_,￣ )	surprised speechless überrascht sprachlos
+(+_+)?	surprised speechless überrascht sprachlos
+(。>︿<)_θ	surprised speechless überrascht sprachlos
+<(￣ c￣)y▂ξ	surprised speechless überrascht sprachlos
+(๐॔˃̶ᗜ˂̶๐॓)	surprised speechless überrascht sprachlos
+o_o	surprised speechless überrascht sprachlos
+.______.	surprised speechless überrascht sprachlos
+━┳━ ━┳━	surprised speechless überrascht sprachlos
+━━(￣ー￣*|||━━	surprised speechless überrascht sprachlos
+……]((o_ _)'彡☆	surprised speechless überrascht sprachlos
+(。﹏。)	surprised speechless überrascht sprachlos
+(⊙﹏⊙)	surprised speechless überrascht sprachlos
+...( ＿ ＿)ノ｜	surprised speechless überrascht sprachlos
+,,ԾㅂԾ,,	surprised speechless überrascht sprachlos
+m( _ _ )m	surprised speechless überrascht sprachlos
+(lll￢ω￢)	surprised speechless überrascht sprachlos
+╮(╯-╰)╭	shrug surprised speechless überrascht sprachlos
+(￣▽￣)\"	surprised speechless überrascht sprachlos
+(￣_￣|||)	surprised speechless überrascht sprachlos
+_〆(´Д｀ )	surprised speechless überrascht sprachlos
+(x_x)	surprised speechless überrascht sprachlos
+( ╯□╰ )	surprised speechless überrascht sprachlos
+⊙﹏⊙∥	surprised speechless überrascht sprachlos
+┌( ´_ゝ` )┐	surprised speechless überrascht sprachlos
+－_－b	surprised speechless überrascht sprachlos
+(ˉ﹃ˉ)	surprised speechless überrascht sprachlos
+╮（╯＿╰）╭	shrug surprised speechless überrascht sprachlos
+(￣_,￣ )	surprised speechless überrascht sprachlos
+○|￣|_	surprised speechless überrascht sprachlos
+(ˉ▽￣～)	surprised speechless überrascht sprachlos
+(´ｰ∀ｰ`)	surprised speechless überrascht sprachlos
+(。・・)ノ	surprised speechless überrascht sprachlos
+_(:з)∠)_	surprised speechless überrascht sprachlos
+┑(￣Д ￣)┍	shrug surprised speechless überrascht sprachlos
+ε=ε=ε=┏(゜ロ゜;)┛	surprised speechless überrascht sprachlos
+(*￣rǒ￣)	surprised speechless überrascht sprachlos
+つ﹏⊂	surprised speechless überrascht sprachlos
+(￣、￣)	surprised speechless überrascht sprachlos
+╮(╯▽╰)╭	shrug surprised speechless überrascht sprachlos
+(☆-ｖ-)	surprised speechless überrascht sprachlos
+(ˉ▽ˉ；)...	surprised speechless überrascht sprachlos
+(◎﹏◎)	surprised speechless überrascht sprachlos
+(((φ(◎ロ◎;)φ)))	surprised speechless überrascht sprachlos
+<@_@>	surprised speechless überrascht sprachlos
+→_→	surprised speechless überrascht sprachlos
+←_←	surprised speechless überrascht sprachlos
+♨︎_♨︎	surprised speechless überrascht sprachlos
+◉_◉	surprised speechless überrascht sprachlos
+(●__●)	surprised speechless überrascht sprachlos
+(⊙_◎)	surprised speechless überrascht sprachlos
+⚆_⚆	surprised speechless überrascht sprachlos
+(•ˋ _ ˊ•)	surprised speechless überrascht sprachlos
 ";
 
 pub struct Catalog {
