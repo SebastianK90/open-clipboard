@@ -1,6 +1,6 @@
 # open-clipboard
 
-A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (built for KDE Plasma on Wayland and Cinnamon/X11).
+A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (KDE Plasma Wayland, GNOME 48+ Wayland, and Cinnamon/X11).
 
 Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **6 languages** (English, German, Czech, French, Italian, and Japanese).
 
@@ -119,7 +119,7 @@ Download the latest release from the [Releases page](https://github.com/Sebastia
    ```
    *(Use `autostart off` to remove it.)*
 
-### Linux / KDE Plasma (AppImage)
+### Linux (AppImage — KDE Plasma, GNOME 48+, Cinnamon / X11)
 
 ```sh
 chmod +x open-clipboard-x86_64.AppImage
@@ -127,9 +127,21 @@ chmod +x open-clipboard-x86_64.AppImage
 ./open-clipboard-x86_64.AppImage &
 ```
 
+#### KDE Plasma (Wayland)
 On the first run under KDE Plasma, you will see two one-time system prompts:
 1. **Global shortcuts** (`Meta+V`, `Meta+.`) — confirm. Since Plasma binds those by default to Klipper and its built-in Emoji Selector, remove the conflicting bindings in *System Settings → Keyboard → Shortcuts* (Klipper *"Show clipboard items at mouse position"* and *"Emoji Selector"*), then click **Settings → Change in system** in `open-clipboard`.
 2. **Input permission ("Control input devices")** — allow and tick **"Don't ask again"** so auto-paste works silently from then on.
+
+#### GNOME 48+ (Wayland)
+1. **Remote Desktop & Clipboard permission**: on first run, enable both **Allow Remote Interaction** and **Allow Clipboard Access**, tick **Remember This Selection**, and click **Share**.
+2. **System tray icon**: GNOME does not ship a system tray by default — install and enable the AppIndicator extension (e.g. `sudo apt install gnome-shell-extension-appindicator`, log out/in, then `gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com`).
+3. **Freeing `Super+V` and `Super+.`**: GNOME Shell binds `Super+V` to the notification list (`Super+M` also opens it) and IBus binds `Super+.` to its inline emoji input. To use both defaults with `open-clipboard`:
+   ```sh
+   gsettings set org.gnome.shell.keybindings toggle-message-tray "['<Super>m']"
+   gsettings set org.freedesktop.ibus.panel.emoji hotkey "[]"
+   ```
+   *(Alternatively, customize the shortcuts in GNOME Settings → Keyboard.)*
+4. **Window position**: standard Wayland forbids apps from setting their own coordinates; unlike KDE KWin, GNOME Mutter does not expose per-app placement rules, so GNOME controls where the panel opens.
 
 ---
 
@@ -137,8 +149,8 @@ On the first run under KDE Plasma, you will see two one-time system prompts:
 
 For security reasons, Wayland does not allow ordinary apps to read another app's clipboard or send keystrokes to other windows. Instead of workarounds, `open-clipboard` uses the standard Wayland desktop interfaces:
 
-1. **Reading the clipboard** — uses the native Wayland data-control protocol (event-driven, no polling, no background helper scripts).
-2. **Auto-pasting** — uses the desktop's **RemoteDesktop portal** to send `Ctrl+V`. Your desktop asks for permission once; tick *"Don't ask again"* and it is remembered via a restore token.
+1. **Reading the clipboard** — uses the native Wayland data-control protocol on KDE/wlroots (event-driven, no polling), and automatically falls back to the **XDG Clipboard portal** on GNOME Mutter.
+2. **Auto-pasting** — uses the desktop's **RemoteDesktop portal** to send `Ctrl+V`. Your desktop asks for permission once; tick *"Don't ask again"* / *"Remember This Selection"* and it is remembered via a restore token.
 3. **Global shortcuts** — uses the desktop's **GlobalShortcuts portal**, so you can manage shortcuts right in your system settings.
 
 <details>

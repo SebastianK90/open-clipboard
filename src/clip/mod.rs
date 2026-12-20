@@ -21,12 +21,23 @@ pub(crate) fn take_ignored(hash: u64) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub fn wayland_active() -> bool {
+    wayland::active()
+}
+
 pub fn start(restore_empty: bool) {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         match wayland::start(restore_empty) {
             Ok(()) => return,
-            Err(e) => eprintln!("open-clipboard: Wayland data-control unavailable ({e}), falling back to X11"),
+            Err(e) => {
+                // On Wayland compositors without data-control (e.g. GNOME Mutter 48), the
+                // RemoteDesktop + XDG Clipboard portal handles clipboard watching and pasting;
+                // clipboard-master would only fail with the same missing Wayland protocol error.
+                eprintln!("open-clipboard: Wayland data-control unavailable ({e}), using Clipboard portal");
+                return;
+            }
         }
     }
     let _ = restore_empty;
@@ -50,6 +61,9 @@ pub fn set(content: &Content, plain: bool) {
     if wayland::active() {
         wayland::set(c);
         return;
+    } else if crate::portal::clipboard_active() {
+        crate::portal::set_clipboard_content(c);
+        return;
     }
     generic::set(c);
 }
@@ -58,7 +72,7 @@ pub fn set(content: &Content, plain: bool) {
 /// clipboard is off (it crashes KWin), elsewhere iced pastes itself.
 pub fn own_paste() -> bool {
     #[cfg(target_os = "linux")]
-    return wayland::active();
+    return wayland::active() || crate::portal::clipboard_active();
     #[cfg(not(target_os = "linux"))]
     false
 }
@@ -66,7 +80,15 @@ pub fn own_paste() -> bool {
 /// The clipboard as text (Wayland only, see `own_paste`).
 pub async fn get_text() -> Option<String> {
     #[cfg(target_os = "linux")]
-    return wayland::get_text().await;
+    {
+        if wayland::active() {
+            return wayland::get_text().await;
+        }
+        if crate::portal::clipboard_active() {
+            return crate::portal::get_clipboard_text().await;
+        }
+        None
+    }
     #[cfg(not(target_os = "linux"))]
     None
 }
@@ -74,10 +96,15 @@ pub async fn get_text() -> Option<String> {
 /// Puts a GIF file on the clipboard the way file managers and chat apps take it.
 pub fn set_gif(path: &std::path::Path, gif: Arc<[u8]>) {
     #[cfg(target_os = "linux")]
-    if wayland::active() {
+    if wayland::active() || crate::portal::clipboard_active() {
         let uri: Arc<[u8]> = Arc::from(format!("{}\r\n", file_uri(path)).into_bytes());
         let gnome: Arc<[u8]> = Arc::from(format!("copy\n{}", file_uri(path)).into_bytes());
-        wayland::set_payload(vec![("text/uri-list".into(), uri), ("x-special/gnome-copied-files".into(), gnome), ("image/gif".into(), gif)]);
+        let payload = vec![("text/uri-list".into(), uri), ("x-special/gnome-copied-files".into(), gnome), ("image/gif".into(), gif)];
+        if wayland::active() {
+            wayland::set_payload(payload);
+        } else {
+            crate::portal::set_clipboard_payload(payload);
+        }
         return;
     }
     let _ = gif;

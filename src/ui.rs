@@ -117,6 +117,7 @@ pub enum Message {
     SettingsPaste(u8, String),
     /// Typed text of the "max. requests" / "time window" fields.
     RateInput(bool, String),
+    DragEnd,
 }
 
 pub struct App {
@@ -168,6 +169,8 @@ pub struct App {
     gif_start: std::time::Instant,
     /// When the "…" actions of `menu` were opened (they slide in).
     menu_at: std::time::Instant,
+    /// True while a Wayland interactive move/resize grab is in progress (Mutter unfocuses the window mid-drag).
+    dragging: bool,
 }
 
 fn recent_path() -> std::path::PathBuf {
@@ -205,6 +208,7 @@ pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
         gif_gen: 0,
         gif_start: std::time::Instant::now(),
         menu_at: std::time::Instant::now(),
+        dragging: false,
         focused: false,
         tab: Tab::Clipboard,
         query: String::new(),
@@ -419,6 +423,7 @@ impl App {
         self.look = crate::system::look();
         paste::remember_target();
         self.focused_once = false;
+        self.dragging = false;
         #[cfg(target_os = "linux")]
         let app_id = if reopen { format!("{}.reopen", crate::portal::APP_ID) } else { crate::portal::APP_ID.into() };
         #[cfg(not(target_os = "linux"))]
@@ -450,6 +455,7 @@ impl App {
         self.tab = Tab::Welcome;
         self.look = crate::system::look();
         self.focused_once = false;
+        self.dragging = false;
         let (id, open) = window::open(window::Settings {
             size: Size::new(360.0, 175.0),
             position: window::Position::Centered,
@@ -494,6 +500,7 @@ impl App {
 
     fn close(&mut self) -> Task<Message> {
         self.recording = None;
+        self.dragging = false;
         self.cfg.save();
         if self.cfg.window_position == WindowPosition::Tray && self.tab != Tab::Welcome {
             self.sync_kwin();
@@ -772,6 +779,7 @@ impl App {
                         let first_focus = !self.focused_once;
                         self.focused_once = true;
                         self.focused = true;
+                        self.dragging = false;
                         let mon = if self.screen_size.is_none() {
                             window::monitor_size(id).map(Message::MonitorSize)
                         } else {
@@ -795,11 +803,11 @@ impl App {
                         };
                         return Task::batch([mon, presync]);
                     }
-                    // Some compositors send a short leave/enter (e.g. keymap changes): only
-                    // hide if focus stays away.
+                    // Some compositors send a short leave/enter (e.g. keymap changes), and GNOME
+                    // Mutter unfocuses the window for the duration of an interactive move/resize.
                     window::Event::Unfocused => {
                         self.focused = false;
-                        if self.focused_once && self.recording.is_none() && self.tab != Tab::Welcome {
+                        if self.focused_once && !self.dragging && self.recording.is_none() && self.tab != Tab::Welcome {
                             return Task::future(tokio::time::sleep(std::time::Duration::from_millis(150))).map(|_| Message::CloseIfUnfocused);
                         }
                     }
@@ -807,7 +815,10 @@ impl App {
                         self.cfg.width = s.width.max(crate::config::DEFAULT_WIDTH);
                         self.cfg.height = s.height.max(crate::config::DEFAULT_HEIGHT);
                     }
-                    window::Event::Closed => self.window = None,
+                    window::Event::Closed => {
+                        self.window = None;
+                        self.dragging = false;
+                    }
                     window::Event::Moved(p) if self.tab != Tab::Welcome => {
                         self.last_pos = Some(p);
                         self.cfg.pos = Some((p.x, p.y));
@@ -1073,11 +1084,11 @@ impl App {
                 #[cfg(target_os = "linux")]
                 {
                     let _ = std::fs::remove_file(crate::config::data_dir().join("portal-restore-token"));
-                    crate::portal::init_remote_desktop();
+                    crate::portal::reinit_remote_desktop();
                 }
                 Task::none()
             }
-            Message::CloseIfUnfocused if !self.focused && self.window.is_some() => self.close(),
+            Message::CloseIfUnfocused if !self.focused && !self.dragging && self.window.is_some() => self.close(),
             Message::CloseIfUnfocused => Task::none(),
             Message::Menu(id) => {
                 self.menu = if self.menu == Some(id) { None } else { Some(id) };
@@ -1122,8 +1133,26 @@ impl App {
                 Task::none()
             }
             Message::CatStep(dx) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: dx, y: 0.0 }),
-            Message::Drag => self.window.map_or(Task::none(), window::drag),
-            Message::Resize => self.window.map_or(Task::none(), |id| window::drag_resize(id, Direction::SouthEast)),
+            Message::Drag => {
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    self.dragging = true;
+                }
+                self.window.map_or(Task::none(), window::drag)
+            }
+            Message::Resize => {
+                #[cfg(target_os = "linux")]
+                if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                    self.dragging = true;
+                }
+                self.window.map_or(Task::none(), |id| window::drag_resize(id, Direction::SouthEast))
+            }
+            Message::DragEnd => {
+                if self.focused {
+                    self.dragging = false;
+                }
+                Task::none()
+            }
         }
     }
 
@@ -1203,6 +1232,7 @@ impl App {
                     Some(Message::Key(key, modifiers, status == iced::event::Status::Captured))
                 }
                 Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
+                Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => Some(Message::DragEnd),
                 _ => None,
             }),
         ])
@@ -1723,8 +1753,10 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            )
-            .push(
+            );
+        let can_place_window = !wayland || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_ascii_uppercase().contains("KDE"));
+        if can_place_window {
+            col = col.push(
                 row![
                     text(t("Fensterposition", "Window position")).width(Length::Fixed(130.0)),
                     pick_list(WindowPosition::ALL.map(WindowPosition::label), Some(c.window_position.label()), |v| {
@@ -1734,8 +1766,17 @@ impl App {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            )
-;
+            );
+        } else {
+            col = col.push(
+                row![
+                    text(t("Fensterposition", "Window position")).width(Length::Fixed(130.0)),
+                    text(t("Auf diesem Wayland-Desktop steuert der Desktop die Fensterposition.", "On this Wayland desktop, the desktop controls window placement.")).size(12).width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
         col = col.push(text("GIFs").size(15)).push(
             row![
                 text(t("Anbieter", "Provider")).width(Length::Fixed(130.0)),

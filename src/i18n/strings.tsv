@@ -104,3 +104,4 @@ Centered	Vycentrované	Centré	Centrata	中央
 Mouse position	Pozice myši	Position de la souris	Posizione del mouse	マウス位置
 System tray	Oznamovací oblast	Zone de notification	Area di notifica	システムトレイ
 Last position	Poslední pozice	Dernière position	Ultima posizione	前回の位置
+On this Wayland desktop, the desktop controls window placement.	Na tomto desktopu Wayland ovládá umístění okna samotný desktop.	Sur ce bureau Wayland, le bureau contrôle le placement de la fenêtre.	Su questo desktop Wayland, la posizione della finestra è gestita dal desktop.	この Wayland デスクトップでは、ウィンドウ配置はデスクトップ側が管理します。

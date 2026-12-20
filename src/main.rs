@@ -75,7 +75,7 @@ fn run() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         paste::uinput::init();
-        portal::init_remote_desktop();
+        portal::init_remote_desktop(!clip::wayland_active(), cfg.restore_empty_clipboard);
     }
     tray::start();
     if let Err(e) = hotkey::apply(&cfg) {
