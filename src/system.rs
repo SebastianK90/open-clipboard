@@ -34,8 +34,87 @@ pub fn look() -> Look {
 
 #[cfg(not(windows))]
 pub fn look() -> Look {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_ascii_uppercase();
+    if desktop.contains("KDE")
+        && let Some(ini) = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("kdeglobals")).ok())
+        && !ini.trim().is_empty()
+    {
+        return from_kdeglobals(&ini);
+    }
+    if (desktop.contains("CINNAMON") || desktop.contains("GNOME") || desktop.contains("MATE") || desktop.contains("XFCE"))
+        && let Some(l) = from_gsettings(&desktop)
+    {
+        return l;
+    }
     let ini = dirs::config_dir().and_then(|d| std::fs::read_to_string(d.join("kdeglobals")).ok()).unwrap_or_default();
     from_kdeglobals(&ini)
+}
+
+#[cfg(not(windows))]
+fn gsettings_get(schema: &str, key: &str) -> Option<String> {
+    let out = std::process::Command::new("gsettings").args(["get", schema, key]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(not(windows))]
+fn from_gsettings(desktop_upper: &str) -> Option<Look> {
+    let (theme, scheme, accent) = if desktop_upper.contains("CINNAMON") {
+        let theme = gsettings_get("org.cinnamon.desktop.interface", "gtk-theme").unwrap_or_default();
+        let scheme = gsettings_get("org.x.apps.portal", "color-scheme")
+            .or_else(|| gsettings_get("org.gnome.desktop.interface", "color-scheme"))
+            .unwrap_or_default();
+        let accent = gsettings_get("org.gnome.desktop.interface", "accent-color");
+        (theme, scheme, accent)
+    } else {
+        let theme = gsettings_get("org.gnome.desktop.interface", "gtk-theme").unwrap_or_default();
+        let scheme = gsettings_get("org.gnome.desktop.interface", "color-scheme").unwrap_or_default();
+        let accent = gsettings_get("org.gnome.desktop.interface", "accent-color");
+        (theme, scheme, accent)
+    };
+    if theme.is_empty() && scheme.is_empty() && accent.is_none() {
+        return None;
+    }
+    Some(from_gtk_settings(&theme, &scheme, accent.as_deref()))
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn named_accent(name: &str) -> Option<Color> {
+    Some(match name {
+        "aqua" => Color::from_rgb8(0x1F, 0x9E, 0xDE),
+        "blue" => Color::from_rgb8(0x0C, 0x75, 0xDE),
+        "cyan" => Color::from_rgb8(0x14, 0xB8, 0xA6),
+        "green" => Color::from_rgb8(0x35, 0xA8, 0x54),
+        "grey" | "gray" | "slate" => Color::from_rgb8(0x70, 0x73, 0x7A),
+        "orange" => Color::from_rgb8(0xFF, 0x71, 0x39),
+        "pink" => Color::from_rgb8(0xE5, 0x49, 0x80),
+        "purple" => Color::from_rgb8(0x8C, 0x5D, 0xD9),
+        "red" => Color::from_rgb8(0xE8, 0x21, 0x27),
+        "sand" | "yellow" => Color::from_rgb8(0xC5, 0xA0, 0x7C),
+        "teal" => Color::from_rgb8(0x19, 0x9C, 0xA8),
+        _ => return None,
+    })
+}
+
+/// Parses Cinnamon / GNOME GTK theme name, Freedesktop color-scheme, and optional accent name.
+#[cfg_attr(windows, allow(dead_code))]
+fn from_gtk_settings(theme: &str, color_scheme: &str, accent_name: Option<&str>) -> Look {
+    let tl = theme.to_ascii_lowercase();
+    let sl = color_scheme.to_ascii_lowercase();
+    let dark = sl.contains("prefer-dark") || tl.contains("-dark") || tl.ends_with("dark");
+    // Mint-Y / Mint-L themes carry their accent in the suffix (e.g. Mint-Y-Dark-Aqua); plain Mint-Y/Mint-L is green.
+    let mint_accent = if tl.starts_with("mint-y") || tl.starts_with("mint-l") {
+        tl.rsplit('-').next().and_then(named_accent).or_else(|| named_accent("green"))
+    } else {
+        None
+    };
+    let accent = mint_accent
+        .or_else(|| accent_name.and_then(|a| named_accent(&a.to_ascii_lowercase())))
+        .unwrap_or(if dark { FALLBACK.1 } else { FALLBACK.0 });
+    Look { dark, accent }
 }
 
 /// `[General] AccentColor` (set when the user picks an accent), else the selection colour;
@@ -71,5 +150,21 @@ mod tests {
         let l = super::from_kdeglobals("[Colors:Selection]\nBackgroundNormal=1,2,3\n[Colors:Window]\nBackgroundNormal=239,240,241\n");
         assert!(!l.dark);
         assert_eq!(l.accent, iced::Color::from_rgb8(1, 2, 3));
+    }
+
+    #[test]
+    fn cinnamon_and_gtk_themes() {
+        let aqua = super::from_gtk_settings("Mint-Y-Dark-Aqua", "prefer-dark", None);
+        assert!(aqua.dark);
+        assert_eq!(aqua.accent, iced::Color::from_rgb8(0x1F, 0x9E, 0xDE));
+        let mint_green = super::from_gtk_settings("Mint-Y-Dark", "", None);
+        assert!(mint_green.dark);
+        assert_eq!(mint_green.accent, iced::Color::from_rgb8(0x35, 0xA8, 0x54));
+        let light_red = super::from_gtk_settings("Mint-L-Red", "default", None);
+        assert!(!light_red.dark);
+        assert_eq!(light_red.accent, iced::Color::from_rgb8(0xE8, 0x21, 0x27));
+        let gnome_teal = super::from_gtk_settings("Adwaita", "prefer-dark", Some("teal"));
+        assert!(gnome_teal.dark);
+        assert_eq!(gnome_teal.accent, iced::Color::from_rgb8(0x19, 0x9C, 0xA8));
     }
 }

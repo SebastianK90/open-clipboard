@@ -136,13 +136,54 @@ impl ksni::Tray for LinuxTray {
 }
 
 #[cfg(target_os = "linux")]
+fn wait_for_status_notifier_watcher() {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return;
+    };
+    rt.block_on(async {
+        let Ok(conn) = zbus::Connection::session().await else {
+            return;
+        };
+        let Ok(dbus) = zbus::fdo::DBusProxy::new(&conn).await else {
+            return;
+        };
+        let Ok(name) = zbus::names::BusName::try_from("org.kde.StatusNotifierWatcher") else {
+            return;
+        };
+        // Wait up to 60 s for the desktop's tray watcher (e.g. Cinnamon's xapp-sn-watcher) to own
+        // the bus name before spawning ksni, avoiding ksni's ServiceUnknown -> NameOwnerChanged race.
+        for _ in 0..120 {
+            if dbus.name_has_owner(name.clone()).await.unwrap_or(false) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
 pub fn start() {
     use ksni::blocking::TrayMethods;
-    // Without a tray host (plain sway, GNOME without extension) the app keeps working without it.
-    match LinuxTray.spawn() {
-        Ok(handle) => _ = HANDLE.set(handle),
-        Err(e) => eprintln!("open-clipboard: tray icon: {e}"),
-    }
+    // Assume SNI will come online even when autostarted before the desktop's tray watcher
+    // (Cinnamon's xapp-sn-watcher waits until the panel status applet connects to D-Bus).
+    let _ = std::thread::Builder::new().name("linux-tray".into()).spawn(|| {
+        wait_for_status_notifier_watcher();
+        for attempt in 0..10 {
+            match LinuxTray.assume_sni_available(true).spawn() {
+                Ok(handle) => {
+                    let _ = HANDLE.set(handle);
+                    return;
+                }
+                Err(e) => {
+                    if attempt == 9 {
+                        eprintln!("open-clipboard: tray icon: {e}");
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]
