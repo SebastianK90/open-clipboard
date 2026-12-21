@@ -96,6 +96,10 @@ impl App {
             #[cfg(not(windows))]
             Kind::Emoji => (emoji_text(s).size(28).into(), tile_height(Kind::Emoji), false),
             Kind::Kaomoji => (kaomoji_text(s), tile_height(Kind::Kaomoji), true),
+            // Segoe UI lacks some arrows (↖ ↕ ↩ …) and Windows falls back to the colour emoji font;
+            // Segoe UI Symbol has them in black and white like the Win+. panel.
+            #[cfg(windows)]
+            Kind::Symbol if e.group == catalog::GEOMETRIC_GROUP => (text(s).size(17).font(iced::Font::with_name("Segoe UI Symbol")).into(), tile_height(Kind::Symbol), true),
             Kind::Symbol => (text(s).size(17).into(), tile_height(Kind::Symbol), true),
         };
         let b = button(container(label).center(Length::Fill))
