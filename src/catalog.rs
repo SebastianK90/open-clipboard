@@ -747,6 +747,7 @@ mod order_tests {
         let c = super::build();
         let first = c.entries.iter().find(|e| e.kind == super::Kind::Emoji && e.group == 1).map(|e| e.text);
         assert_eq!(first, Some("👩"));
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::i18n::set("de");
         assert_eq!(super::name("😀"), Some("grinsendes Gesicht"));
         assert_eq!(super::name("❤️"), Some("rotes Herz"));
