@@ -15,9 +15,11 @@ use iced::window::{self, Direction};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Size, Subscription, Task, Theme};
 use std::collections::HashMap;
 
+mod nav;
 mod picker;
 mod richtext;
 mod widgets;
+use nav::*;
 use picker::*;
 use richtext::*;
 use widgets::*;
@@ -630,13 +632,7 @@ impl App {
         if len == 0 {
             return Task::none();
         }
-        let step = match self.tab {
-            Tab::Clipboard => delta.signum(),
-            _ if delta.abs() == 1 => delta.signum(),
-            Tab::Gif => delta.signum() * 3,
-            _ => delta.signum() * cols(kind_of(self.tab), self.cfg.width) as isize,
-        };
-        self.selected = (self.selected as isize + step).clamp(0, len as isize - 1) as usize;
+        self.selected = next_index(self.selected, step(self.tab, delta, cols(kind_of(self.tab), self.cfg.width)), len);
         operation::snap_to(LIST, scrollable::RelativeOffset { x: 0.0, y: self.selected as f32 / (len.max(2) - 1) as f32 })
     }
 
@@ -1144,47 +1140,30 @@ impl App {
             }
             return Task::none();
         }
-        if self.tab == Tab::Welcome {
-            return match key {
-                Key::Named(Named::Escape | Named::Enter) => self.close(),
-                _ => Task::none(),
-            };
-        }
-        match key {
+        match key_action(&key, mods, captured, self.tab, self.query.is_empty()) {
             // shortcut: pastes at the end of the field (iced can't tell us the cursor), fine for keys and searches.
-            Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("v") && clip::own_paste() => Task::perform(clip::get_text(), Message::Pasted),
-            Key::Named(Named::Escape) => self.close(),
-            Key::Named(Named::ArrowDown) => self.move_selection(2),
-            Key::Named(Named::ArrowUp) => self.move_selection(-2),
-            Key::Named(Named::ArrowRight) if self.tab != Tab::Clipboard && self.query.is_empty() => self.move_selection(1),
-            Key::Named(Named::ArrowLeft) if self.tab != Tab::Clipboard && self.query.is_empty() => self.move_selection(-1),
-            Key::Named(Named::Enter) => self.activate(mods.shift()),
-            Key::Named(Named::Delete) if self.tab == Tab::Clipboard && self.query.is_empty() => {
-                let id = self.history_view().get(self.selected).map(|i| i.id);
-                if let Some(id) = id {
-                    return self.update(Message::Delete(id));
-                }
-                Task::none()
-            }
-            Key::Named(Named::Tab) if !captured => {
-                let order = [Tab::Home, Tab::Emoji, Tab::Gif, Tab::Kaomoji, Tab::Symbols, Tab::Clipboard];
-                let i = order.iter().position(|t| *t == self.tab).unwrap_or(0);
-                let n = if mods.shift() { i + order.len() - 1 } else { i + 1 } % order.len();
-                self.update(Message::Tab(order[n % order.len()]))
-            }
-            Key::Character(c) if !captured && !mods.control() && !mods.alt() && !mods.logo() && matches!(self.tab, Tab::Clipboard | Tab::Kaomoji | Tab::Symbols) => {
+            Action::PasteText if clip::own_paste() => Task::perform(clip::get_text(), Message::Pasted),
+            Action::Close => self.close(),
+            Action::Move(delta) => self.move_selection(delta),
+            Action::Activate(shift) => self.activate(shift),
+            Action::Delete => match self.history_view().get(self.selected).map(|i| i.id) {
+                Some(id) => self.update(Message::Delete(id)),
+                None => Task::none(),
+            },
+            Action::Pin => match self.history_view().get(self.selected).map(|i| i.id) {
+                Some(id) => self.update(Message::Pin(id)),
+                None => Task::none(),
+            },
+            Action::Tab(tab) => self.update(Message::Tab(tab)),
+            Action::Type(c) => {
                 if self.tab != Tab::Clipboard {
                     self.tab = Tab::Home;
                 }
-                self.query.push_str(c.as_str());
+                self.query.push_str(&c);
                 self.selected = 0;
                 operation::focus(SEARCH).chain(operation::move_cursor_to_end(SEARCH))
             }
-            Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("p") && self.tab == Tab::Clipboard => {
-                let id = self.history_view().get(self.selected).map(|i| i.id);
-                id.map_or(Task::none(), |id| self.update(Message::Pin(id)))
-            }
-            _ => Task::none(),
+            Action::PasteText | Action::None => Task::none(),
         }
     }
 
@@ -1841,27 +1820,6 @@ impl App {
         col = col.push(text(format!("{}: {}", t("Konfiguration", "Configuration"), crate::config::config_dir().join("config.json").display())).size(11));
         scrollable(col).direction(thin()).height(Length::Fill).into()
     }
-}
-
-fn key_name(key: &Key) -> Option<String> {
-    Some(match key {
-        Key::Character(c) => match c.as_str() {
-            "." => "Period".into(),
-            "," => "Comma".into(),
-            ";" => "Semicolon".into(),
-            "-" => "Minus".into(),
-            "/" => "Slash".into(),
-            s if s.chars().count() == 1 && s.chars().all(|c| c.is_ascii_alphanumeric()) => s.to_ascii_uppercase(),
-            _ => return None,
-        },
-        Key::Named(Named::Space) => "Space".into(),
-        Key::Named(Named::Insert) => "Insert".into(),
-        Key::Named(n) => {
-            let s = format!("{n:?}");
-            if s.starts_with('F') && s[1..].parse::<u8>().is_ok() { s } else { return None }
-        }
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
