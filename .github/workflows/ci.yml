@@ -61,7 +61,7 @@ jobs:
         run: dnf install -y kwin-wayland wl-clipboard dbus-daemon dbus-tools mesa-dri-drivers procps-ng
       - name: Test under KWin (start, open panel, record clipboard)
         run: |
-          kwin_wayland --version
+          rpm -q --whatprovides kwin-wayland
           chmod +x open-clipboard
           dbus-run-session -- scripts/kwin-test.sh ./open-clipboard
 
