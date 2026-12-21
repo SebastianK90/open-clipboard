@@ -229,51 +229,59 @@ fn loggable(msg: &Message) -> bool {
 pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
     let history = History::load(cfg.persist_history);
     let recent = std::fs::read(recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let gif_recent = std::fs::read(recent_gifs_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let thumbs: Vec<_> = history.items.iter().filter_map(|i| thumb_task(i.id, &i.content)).collect();
-    let last_pos = cfg.pos.map(|(x, y)| iced::Point::new(x, y));
-    let mut app = App {
-        cfg,
-        history,
-        thumbs: HashMap::new(),
-        window: None,
-        focused_once: false,
-        last_pos,
-        screen_size: None,
-        gif_input: Default::default(),
-        last_clip: None,
-        gif_stored: Default::default(),
-        gif_key: None,
-        gif_source: None,
-        gif_usage: Vec::new(),
-        rate_inputs: Default::default(),
-        gif_terms: Vec::new(),
-        gif_list: Vec::new(),
-        gif_status: None,
-        gif_anims: HashMap::new(),
-        gif_recent: std::fs::read(recent_gifs_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
-        gif_gen: 0,
-        gif_start: std::time::Instant::now(),
-        menu_at: std::time::Instant::now(),
-        dragging: false,
-        focused: false,
-        tab: Tab::Clipboard,
-        query: String::new(),
-        selected: 0,
-        group: 0,
-        recent,
-        pending: String::new(),
-        recording: None,
-        status: None,
-        mods: Modifiers::default(),
-        menu: None,
-        cat_scroll: (0.0, 0.0),
-        list_restore: None,
-        list_y: 0.0,
-        cat_restore: None,
-        look: crate::system::look(),
-    };
+    let mut app = App::new(cfg, history, recent, gif_recent, crate::system::look());
     let welcome = if first_run { app.open_welcome() } else { Task::none() };
     (app, Task::batch(thumbs).chain(welcome))
+}
+
+impl App {
+    /// The app state from what `boot` loaded, without touching files or the system (also for tests).
+    fn new(cfg: Config, history: History, recent: Vec<String>, gif_recent: Vec<Gif>, look: crate::system::Look) -> App {
+        let last_pos = cfg.pos.map(|(x, y)| iced::Point::new(x, y));
+        App {
+            cfg,
+            history,
+            thumbs: HashMap::new(),
+            window: None,
+            focused_once: false,
+            last_pos,
+            screen_size: None,
+            gif_input: Default::default(),
+            last_clip: None,
+            gif_stored: Default::default(),
+            gif_key: None,
+            gif_source: None,
+            gif_usage: Vec::new(),
+            rate_inputs: Default::default(),
+            gif_terms: Vec::new(),
+            gif_list: Vec::new(),
+            gif_status: None,
+            gif_anims: HashMap::new(),
+            gif_recent,
+            gif_gen: 0,
+            gif_start: std::time::Instant::now(),
+            menu_at: std::time::Instant::now(),
+            dragging: false,
+            focused: false,
+            tab: Tab::Clipboard,
+            query: String::new(),
+            selected: 0,
+            group: 0,
+            recent,
+            pending: String::new(),
+            recording: None,
+            status: None,
+            mods: Modifiers::default(),
+            menu: None,
+            cat_scroll: (0.0, 0.0),
+            list_restore: None,
+            list_y: 0.0,
+            cat_restore: None,
+            look,
+        }
+    }
 }
 
 fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
@@ -1465,4 +1473,83 @@ mod tests {
         }
         assert!(loggable(&Message::GifKeySave));
     }
+
+    /// An app without windows, files or system calls. Tests below only send messages whose
+    /// handlers don't write config, history or recents.
+    fn app(tab: Tab, clips: &[&str]) -> App {
+        let mut history = History::default();
+        for c in clips.iter().rev() {
+            history.add(Content::Text { text: (*c).into(), html: None }, 50);
+        }
+        let mut a = App::new(Config::default(), history, Vec::new(), Vec::new(), crate::system::Look { dark: false, accent: Color::BLACK });
+        a.tab = tab;
+        a.group = RECENT;
+        a
+    }
+
+    fn press(a: &mut App, key: Key, mods: Modifiers) {
+        let _ = a.update(Message::Key(key, mods, false));
+    }
+
+    #[test]
+    fn arrows_move_through_the_clipboard_list_and_stop_at_its_ends() {
+        let mut a = app(Tab::Clipboard, &["one", "two", "three"]);
+        let down = || Key::Named(Named::ArrowDown);
+        press(&mut a, down(), Modifiers::empty());
+        press(&mut a, down(), Modifiers::empty());
+        press(&mut a, down(), Modifiers::empty());
+        assert_eq!(a.selected, 2);
+        press(&mut a, Key::Named(Named::ArrowUp), Modifiers::empty());
+        assert_eq!(a.selected, 1);
+        assert_eq!(a.history_view().get(a.selected).map(|i| &i.content), Some(&Content::Text { text: "two".into(), html: None }));
+    }
+
+    #[test]
+    fn clipboard_search_resets_the_selection() {
+        let mut a = app(Tab::Clipboard, &["apple", "banana", "apricot"]);
+        a.selected = 2;
+        let _ = a.update(Message::Query("AP".into()));
+        assert_eq!((a.selected, a.history_view().len()), (0, 2));
+    }
+
+    #[test]
+    fn down_in_the_emoji_grid_moves_one_row() {
+        let mut a = app(Tab::Emoji, &[]);
+        press(&mut a, Key::Named(Named::ArrowDown), Modifiers::empty());
+        assert_eq!(a.selected, cols(Kind::Emoji, a.cfg.width));
+        press(&mut a, Key::Named(Named::ArrowLeft), Modifiers::empty());
+        assert_eq!(a.selected, cols(Kind::Emoji, a.cfg.width) - 1);
+    }
+
+    #[test]
+    fn typing_in_the_kaomoji_tab_searches_from_home() {
+        let mut a = app(Tab::Kaomoji, &[]);
+        a.selected = 4;
+        press(&mut a, Key::Character("s".into()), Modifiers::SHIFT);
+        assert_eq!((a.tab, a.query.as_str(), a.selected), (Tab::Home, "s", 0));
+    }
+
+    #[test]
+    fn tab_key_switches_tabs_and_clears_the_search() {
+        let mut a = app(Tab::Home, &[]);
+        a.query = "x".into();
+        press(&mut a, Key::Named(Named::Tab), Modifiers::empty());
+        assert_eq!((a.tab, a.query.as_str()), (Tab::Emoji, ""));
+        press(&mut a, Key::Named(Named::Tab), Modifiers::SHIFT);
+        assert_eq!(a.tab, Tab::Home);
+    }
+
+    #[test]
+    fn late_gif_answers_are_dropped() {
+        // The search waits for a typing pause with a tokio timer.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let _guard = rt.enter();
+        let mut a = app(Tab::Gif, &[]);
+        let _ = a.update(Message::Query("cat".into()));
+        let _ = a.update(Message::Query("cats".into()));
+        assert_eq!(a.gif_gen, 2, "each keystroke starts a new search generation");
+        let _ = a.update(Message::GifList(1, Err("old".into())));
+        assert_eq!(a.gif_status, None);
+    }
+
 }
