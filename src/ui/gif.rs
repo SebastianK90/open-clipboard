@@ -113,13 +113,16 @@ impl App {
         let order: Vec<_> = self.gif_key.as_ref().and_then(|k| k.as_ref().ok()).map(|k| k.iter().map(|k| k.0).collect()).unwrap_or_default();
         self.gif_usage = gifs::usage(&order);
     }
+
     /// Provider whose attribution and search placeholder are shown: the one that answered last.
     pub(super) fn gif_shown(&self) -> &'static str {
         self.gif_source.unwrap_or(GIF_PROVIDERS[self.gif_index()].0)
     }
+
     pub(super) fn gif_index(&self) -> usize {
         GIF_PROVIDERS.iter().position(|p| p.0 == self.cfg.gif_provider).unwrap_or(0)
     }
+
     /// Opening the GIF tab: load the key first, then trending terms and GIFs.
     pub(super) fn gif_open(&mut self) -> Task<Message> {
         match &self.gif_key {
@@ -128,6 +131,7 @@ impl App {
             Some(_) => Task::none(),
         }
     }
+
     /// Loads what the GIF tab shows now: search results, a trending term, "Trending" or recents.
     pub(super) fn gif_fetch(&mut self) -> Task<Message> {
         self.gif_gen += 1;
@@ -143,6 +147,7 @@ impl App {
         self.gif_status = Some(t("Wird geladen …", "Loading …").into());
         Task::perform(gifs::gifs(keys, query, crate::i18n::code()), move |r| Message::GifList(generation, r))
     }
+
     /// Fetches the previews not in memory yet and forgets those no longer shown.
     pub(super) fn gif_load_anims(&mut self) -> Task<Message> {
         let list = &self.gif_list;
@@ -155,6 +160,7 @@ impl App {
             })
         }))
     }
+
     /// GIF tab like Win+.: title, "Powered by GIPHY", three columns of animated previews.
     pub(super) fn gif_view(&self) -> Element<'_, Message> {
         if !self.cfg.emoji_enabled {
