@@ -58,7 +58,8 @@ fn agent() -> &'static ureq::Agent {
         let c = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .https_only(!cfg!(test))
-            .max_redirects(3)
+            // Redirects are followed by `fetch_status`, which checks each target before requesting it.
+            .max_redirects(0)
             .http_status_as_error(false);
         // Windows: the system TLS (SChannel) and its certificate store keep the exe small.
         // Without PlatformVerifier ureq expects its own roots and every request fails.
@@ -82,14 +83,23 @@ fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<
 
 /// Like `fetch`, but keeps the HTTP status (0 = no response) so 429 can trigger a failover.
 fn fetch_status(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, (u16, String)> {
+    use ureq::ResponseExt;
     let mut r = req.call().map_err(|e| (0, e.to_string()))?;
-    // Redirects are followed, so check where we ended up, not only where we started.
-    #[cfg(not(test))]
-    {
-        use ureq::ResponseExt;
-        if !is_safe_url(&r.get_uri().to_string()) {
+    for hop in 0..=MAX_REDIRECTS {
+        if !r.status().is_redirection() {
+            break;
+        }
+        let location = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let next = redirect_target(&r.get_uri().to_string(), location).ok_or((0, "invalid redirect".to_string()))?;
+        // Checked before the request, so no other host is ever contacted.
+        #[cfg(not(test))]
+        if !is_safe_url(&next) {
             return Err((0, "redirect to a non-GIF host".into()));
         }
+        if hop == MAX_REDIRECTS {
+            return Err((0, "too many redirects".into()));
+        }
+        r = agent().get(&next).call().map_err(|e| (0, e.to_string()))?;
     }
     let status = r.status().as_u16();
     let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| (0, e.to_string()))?;
@@ -97,6 +107,26 @@ fn fetch_status(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Resu
         return Ok(body);
     }
     Err((status, api_error(status, &body)))
+}
+
+const MAX_REDIRECTS: usize = 3;
+
+/// Absolute URL of a redirect's `Location`, resolved against the URL that answered with it.
+/// Only absolute and host-relative targets: GIF CDNs use nothing else.
+fn redirect_target(current: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.starts_with("https://") || location.starts_with("http://") {
+        return Some(location.into());
+    }
+    let (scheme, rest) = current.split_once("://")?;
+    if let Some(net) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{net}"));
+    }
+    if location.starts_with('/') {
+        let authority = rest.split(['/', '?', '#']).next()?;
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    None
 }
 
 /// The provider's own error text (KLIPY answers a bad key with 404 + "The provided API key is invalid.").
@@ -481,6 +511,19 @@ fn prune_cache(dir: &std::path::Path, max: usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redirect_targets_resolve_and_are_checked() {
+        use super::{is_safe_url, redirect_target};
+        let cur = "https://media.giphy.com/media/a/giphy.gif?cid=1";
+        assert_eq!(redirect_target(cur, "/media/b.gif").as_deref(), Some("https://media.giphy.com/media/b.gif"));
+        assert_eq!(redirect_target(cur, "//i.giphy.com/c.gif").as_deref(), Some("https://i.giphy.com/c.gif"));
+        assert_eq!(redirect_target(cur, "https://evil.example/x.gif").as_deref(), Some("https://evil.example/x.gif"));
+        assert!(!is_safe_url(&redirect_target(cur, "https://evil.example/x.gif").unwrap()));
+        assert!(!is_safe_url(&redirect_target(cur, "//evil.example/x.gif").unwrap()));
+        assert_eq!(redirect_target(cur, "x.gif"), None);
+        assert_eq!(redirect_target(cur, ""), None);
+    }
+
     #[test]
     fn parses_giphy_response() {
         let body = br#"{"data":[

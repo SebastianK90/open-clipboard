@@ -130,25 +130,32 @@ pub(crate) mod integration {
             .unwrap_or_else(|| "open-clipboard".into())
     }
 
+    /// Quotes a path for `Exec=` per the Desktop Entry spec: inside the quotes `"`, `` ` ``, `$`
+    /// and `\` get a backslash, then the value's own string escaping doubles every backslash,
+    /// and `%` (field codes) becomes `%%`. Control characters are dropped.
     #[cfg(target_os = "linux")]
     fn desktop_exec_escape(path: &str) -> String {
-        let mut out = String::with_capacity(path.len());
-        for ch in path.chars() {
-            if matches!(ch, '\n' | '\r' | '\0') {
-                continue;
+        let mut out = String::with_capacity(path.len() + 2);
+        out.push('"');
+        for ch in path.chars().filter(|c| !c.is_control()) {
+            match ch {
+                '"' | '`' | '$' => {
+                    out.push_str("\\\\");
+                    out.push(ch);
+                }
+                '\\' => out.push_str("\\\\\\\\"),
+                '%' => out.push_str("%%"),
+                _ => out.push(ch),
             }
-            if matches!(ch, '"' | '\\' | '$' | '`') {
-                out.push('\\');
-            }
-            out.push(ch);
         }
+        out.push('"');
         out
     }
 
     #[cfg(target_os = "linux")]
     fn desktop_entry(autostart: bool) -> String {
         format!(
-            "[Desktop Entry]\nType=Application\nName=open-clipboard\nComment=Clipboard history and emoji panel\nExec=\"{}\"\nIcon=edit-paste\nTerminal=false\nCategories=Utility;\n{}",
+            "[Desktop Entry]\nType=Application\nName=open-clipboard\nComment=Clipboard history and emoji panel\nExec={}\nIcon=edit-paste\nTerminal=false\nCategories=Utility;\n{}",
             desktop_exec_escape(&exe()),
             if autostart { "X-GNOME-Autostart-enabled=true\n" } else { "NoDisplay=false\n" }
         )
@@ -169,6 +176,79 @@ pub(crate) mod integration {
 
     #[cfg(target_os = "linux")]
     static KWIN_RULES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Read-modify-write of `~/.config/kwinrulesrc` under KConfig's own lock file, so a
+    /// concurrent save by KWin or System Settings is not lost. A symlinked file (dotfile
+    /// managers) is written through to its target. Returns whether the file was changed, or
+    /// `None` if it could not be updated.
+    #[cfg(target_os = "linux")]
+    fn update_kwin_rules(max_wait: std::time::Duration, update: impl FnOnce(&str) -> Option<String>) -> Option<bool> {
+        let path = dirs::config_dir()?.join("kwinrulesrc");
+        let _guard = KWIN_RULES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(_lock) = KconfigLock::acquire(&path, max_wait) else {
+            if crate::debug::on() {
+                eprintln!("[kwin] kwinrulesrc is locked by another program, not changed");
+            }
+            return None;
+        };
+        let target = std::fs::canonicalize(&path).unwrap_or(path);
+        let old = std::fs::read_to_string(&target).unwrap_or_default();
+        let Some(new) = update(&old) else { return Some(false) };
+        match crate::config::write_atomic(&target, new.as_bytes(), false) {
+            Ok(()) => Some(true),
+            Err(e) => {
+                eprintln!("open-clipboard: cannot write {}: {e}", target.display());
+                None
+            }
+        }
+    }
+
+    /// The `<file>.lock` that KConfig (QLockFile) takes while it saves a config file.
+    #[cfg(target_os = "linux")]
+    struct KconfigLock(std::path::PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl KconfigLock {
+        /// KConfig holds its lock for milliseconds; an older one was left by a crashed program.
+        const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+
+        fn acquire(file: &std::path::Path, max_wait: std::time::Duration) -> Option<Self> {
+            use std::io::Write;
+            let mut lock = file.as_os_str().to_owned();
+            lock.push(".lock");
+            let lock = std::path::PathBuf::from(lock);
+            let deadline = std::time::Instant::now() + max_wait;
+            loop {
+                match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+                    Ok(mut f) => {
+                        // QLockFile format: pid, app name, host name (lets KConfig detect a stale lock).
+                        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+                        let _ = write!(f, "{}\nopen-clipboard\n{}\n", std::process::id(), host.trim());
+                        return Some(Self(lock));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let age = std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                        if age.is_some_and(|a| a > Self::STALE) {
+                            let _ = std::fs::remove_file(&lock);
+                            continue;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            return None;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for KconfigLock {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 
     /// Wayland apps can't place their own windows. On KDE a KWin window rule implements
     /// Mouse (under mouse, default), Centered, Tray (bottom-right), and Last (remembered).
@@ -193,11 +273,7 @@ pub(crate) mod integration {
         } else {
             None
         };
-        let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else { return };
-        let _guard = KWIN_RULES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
-        let Some(new) = sync_kwin_rules(&old, mode, tray_xy) else { return };
-        if crate::config::write_atomic(&path, new.as_bytes(), false).is_ok() {
+        if update_kwin_rules(std::time::Duration::from_secs(1), |old| sync_kwin_rules(old, mode, tray_xy)) == Some(true) {
             let _ = std::process::Command::new("dbus-send")
                 .args(["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
                 .status();
@@ -562,20 +638,9 @@ pub(crate) mod integration {
                 }
                 return none;
             };
-            let Some(path) = dirs::config_dir().map(|d| d.join("kwinrulesrc")) else {
+            // Short wait: this runs inside the 250 ms budget below.
+            let Some(wrote) = update_kwin_rules(std::time::Duration::from_millis(100), |old| sync_kwin_reopen_rule(old, xy)) else {
                 return none;
-            };
-            let wrote = {
-                let _guard = KWIN_RULES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let old = std::fs::read_to_string(&path).unwrap_or_default();
-                if let Some(new) = sync_kwin_reopen_rule(&old, xy) {
-                    if crate::config::write_atomic(&path, new.as_bytes(), false).is_err() {
-                        return none;
-                    }
-                    true
-                } else {
-                    false
-                }
             };
             if wrote {
                 let _ = conn.call_method(Some("org.kde.KWin"), "/KWin", Some("org.kde.KWin"), "reconfigure", &()).await;
@@ -632,6 +697,36 @@ pub(crate) mod integration {
             RegCloseKey(h);
             if r == 0 || !on { Ok(()) } else { Err(format!("error {r}")) }
         }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn desktop_exec_escape_follows_spec() {
+        assert_eq!(desktop_exec_escape("/opt/a b/app"), r#""/opt/a b/app""#);
+        // Quoting escape plus string escape: `$` -> `\$` -> `\\$` on disk.
+        assert_eq!(desktop_exec_escape("/x/$y\"z`w\\v"), r#""/x/\\$y\\"z\\`w\\\\v""#);
+        assert_eq!(desktop_exec_escape("/x/100%/a\nb"), r#""/x/100%%/ab""#);
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn kconfig_lock_waits_and_clears_stale_lock() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("oc-kwinlock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kwinrulesrc");
+        let lock = dir.join("kwinrulesrc.lock");
+        let held = KconfigLock::acquire(&file, Duration::ZERO).unwrap();
+        assert!(std::fs::read_to_string(&lock).unwrap().starts_with(&format!("{}\nopen-clipboard\n", std::process::id())));
+        assert!(KconfigLock::acquire(&file, Duration::from_millis(30)).is_none());
+        drop(held);
+        assert!(!lock.exists());
+        // A lock left behind by a crashed program is taken over.
+        let f = std::fs::File::create(&lock).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        drop(f);
+        assert!(KconfigLock::acquire(&file, Duration::ZERO).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(all(test, target_os = "linux"))]

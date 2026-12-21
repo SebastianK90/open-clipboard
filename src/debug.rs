@@ -59,10 +59,16 @@ fn redirect_stderr() {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     let Ok(f) = opts.open(log_path()) else { return };
-    // shortcut: the log only grows while debug is on; it starts fresh above 10 MiB.
-    if f.metadata().is_ok_and(|m| m.len() > 10 << 20) {
-        let _ = f.set_len(0);
-    }
+    trim_log();
+    static WATCH: std::sync::Once = std::sync::Once::new();
+    WATCH.call_once(|| {
+        let _ = std::thread::Builder::new().name("debug-log-trim".into()).spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if on() {
+                trim_log();
+            }
+        });
+    });
     #[cfg(unix)]
     unsafe {
         use std::os::fd::IntoRawFd;
@@ -77,6 +83,18 @@ fn redirect_stderr() {
         windows_sys::Win32::System::Console::SetStdHandle(windows_sys::Win32::System::Console::STD_ERROR_HANDLE, f.into_raw_handle() as _);
     }
 }
+
+/// Starts the log fresh once it passes 10 MiB. stderr is opened in append mode, so later
+/// writes land at the new end of the file.
+fn trim_log() {
+    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(log_path())
+        && f.metadata().is_ok_and(|m| m.len() > MAX_LOG)
+    {
+        let _ = f.set_len(0);
+    }
+}
+
+const MAX_LOG: u64 = 10 << 20;
 
 /// Windows release builds have no console: show CLI output in the terminal that started us.
 pub fn attach_console() {

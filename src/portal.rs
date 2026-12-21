@@ -234,6 +234,12 @@ fn own_clipboard_text() -> Option<String> {
         .and_then(|(_, b)| String::from_utf8(b.to_vec()).ok())
 }
 
+/// A session's D-Bus object path. ashpd keeps `Session::path` private but serialises a
+/// session as exactly that path.
+fn session_path<T: ashpd::desktop::SessionPortal>(s: &Session<T>) -> Option<String> {
+    serde_json::to_value(s).ok()?.as_str().map(str::to_owned)
+}
+
 fn start_portal_clipboard(rd: Arc<RdSession>) {
     CLIP_ACTIVE.store(true, Ordering::Relaxed);
     CLIP_OWNED.store(false, Ordering::Relaxed);
@@ -254,7 +260,10 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
             return;
         };
         let mut transfer = std::pin::pin!(transfer);
-        let expected_id = format!("{:?}", watcher_rd.session);
+        let Some(expected_path) = session_path(&watcher_rd.session) else {
+            CLIP_ACTIVE.store(false, Ordering::Relaxed);
+            return;
+        };
         // Mutter emits a brief empty selection right before replacing the clipboard on copy;
         // debounce so we only restore genuinely cleared clipboards (e.g. when a source app exits).
         let mut clear_deadline: Option<Pin<Box<tokio::time::Sleep>>> = None;
@@ -267,7 +276,7 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                         }
                         continue;
                     };
-                    if format!("Session({:?})", sess_path.as_str()) != expected_id {
+                    if sess_path.as_str() != expected_path {
                         continue;
                     }
                     let session_is_owner = opts.get("session_is_owner").and_then(|v| bool::try_from(v).ok());
@@ -303,6 +312,7 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                     clear_deadline = None;
                     CLIP_OWNED.store(false, Ordering::Relaxed);
                     if mimes.iter().any(|m| m == "x-kde-passwordManagerHint") {
+                        events::send(AppEvent::ClipboardHidden);
                         continue;
                     }
                     if let Some(t) = text_mime {
@@ -351,7 +361,7 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                     }
                 }
                 Some((sess, mime, serial)) = transfer.next() => {
-                    if format!("{sess:?}") != expected_id {
+                    if session_path(&sess).as_deref() != Some(expected_path.as_str()) {
                         continue;
                     }
                     if debug_on() {

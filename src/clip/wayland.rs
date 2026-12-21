@@ -204,7 +204,11 @@ impl State {
         };
         let mimes = self.mimes.remove(&offer.id()).unwrap_or_default();
         let own = std::mem::take(&mut self.own_pending);
-        let skip = own || mimes.iter().any(|m| m == "x-kde-passwordManagerHint");
+        let hidden = mimes.iter().any(|m| m == "x-kde-passwordManagerHint");
+        if hidden && !own {
+            events::send(AppEvent::ClipboardHidden);
+        }
+        let skip = own || hidden;
         self.text_mime = TEXT_MIMES.iter().copied().find(|m| mimes.iter().any(|x| x == m));
         if !skip {
             let text = TEXT_MIMES.iter().find(|m| mimes.iter().any(|x| x == *m));
