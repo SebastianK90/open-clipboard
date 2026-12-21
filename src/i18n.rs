@@ -9,6 +9,10 @@ pub const CODES: [&str; 6] = ["de", "en", "cs", "fr", "it", "ja"];
 
 static LANG: AtomicUsize = AtomicUsize::new(1);
 
+/// Tests that switch the global language hold this, so parallel tests don't flip it under each other.
+#[cfg(test)]
+pub static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A code from CODES or "auto" (system language; English if it isn't one of ours).
 pub fn set(lang: &str) {
     let code = if lang == "auto" { system_lang() } else { lang.to_owned() };
@@ -70,6 +74,7 @@ fn system_lang() -> String {
 mod tests {
     #[test]
     fn switch() {
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         super::set("de");
         assert_eq!(super::t("Ja", "Yes"), "Ja");
         super::set("en");
