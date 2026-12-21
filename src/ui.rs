@@ -181,6 +181,26 @@ fn recent_gifs_path() -> std::path::PathBuf {
     crate::config::data_dir().join("recent_gifs.json")
 }
 
+/// Never log typed text (key presses, Shift state, search, API key fields) or clipboard content.
+/// Insert is fine: it only carries entries of the built-in emoji/kaomoji/symbol catalog.
+fn loggable(msg: &Message) -> bool {
+    !matches!(
+        msg,
+        Message::Thumb(..)
+            | Message::GifKey(..)
+            | Message::GifKeyInput(..)
+            | Message::App(AppEvent::Clipboard(..))
+            | Message::Pasted(..)
+            | Message::SettingsPaste(..)
+            | Message::Key(..)
+            | Message::Modifiers(..)
+            | Message::Query(..)
+            | Message::RateInput(..)
+            | Message::GifAnim(..)
+            | Message::Tick
+    )
+}
+
 pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
     let history = History::load(cfg.persist_history);
     let recent = std::fs::read(recent_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -582,6 +602,9 @@ impl App {
         // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
         close.chain(Task::future(async move {
             let pasted = paste::paste(keys, delay).await;
+            if crate::debug::on() {
+                eprintln!("[paste] {}ms keystroke sent: {pasted}", crate::debug::ms());
+            }
             // If paste failed the text stays on the clipboard for a manual Ctrl+V.
             if let (true, Some(prev)) = (pasted, previous) {
                 tokio::spawn(async move {
@@ -691,25 +714,8 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
-        // Never log typed text (key presses, search, API key fields) or clipboard content.
-        if crate::debug::on()
-            && !matches!(
-                msg,
-                Message::Thumb(..)
-                    | Message::GifKey(..)
-                    | Message::GifKeyInput(..)
-                    | Message::App(AppEvent::Clipboard(..))
-                    | Message::Pasted(..)
-                    | Message::SettingsPaste(..)
-                    | Message::Key(..)
-                    | Message::Insert(..)
-                    | Message::Query(..)
-                    | Message::RateInput(..)
-                    | Message::GifAnim(..)
-                    | Message::Tick
-            )
-        {
-            eprintln!("[ui] {msg:?}");
+        if crate::debug::on() && loggable(&msg) {
+            eprintln!("[ui] {}ms {msg:?}", crate::debug::ms());
         }
         match msg {
             Message::App(AppEvent::Toggle(panel)) => {
@@ -1939,6 +1945,24 @@ fn flag_handle(s: &str) -> Option<image::Handle> {
 
 #[cfg(test)]
 mod flag_tests {
+    #[test]
+    fn debug_log_skips_typed_text() {
+        use super::{Message, loggable};
+        use iced::keyboard::{Key, Modifiers};
+        for m in [
+            Message::GifKeyInput("secret".into()),
+            Message::Key(Key::Character("s".into()), Modifiers::default(), true),
+            Message::Modifiers(Modifiers::SHIFT),
+            Message::Query("secret".into()),
+            Message::Pasted(Some("secret".into())),
+            Message::SettingsPaste(0, "secret".into()),
+            Message::RateInput(true, "1".into()),
+        ] {
+            assert!(!loggable(&m), "{m:?}");
+        }
+        assert!(loggable(&Message::GifKeySave));
+    }
+
     #[test]
     fn flag_atlas_contains_country_and_zwj_flags() {
         assert!(super::flag_handle("🇩🇪").is_some());
