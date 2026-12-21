@@ -169,8 +169,20 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], private: bool) -> std:
     #[cfg(not(unix))]
     let _ = private;
     f.write_all(bytes)?;
+    // Data on disk before the rename, so a crash can't leave an empty file in place of the old one.
+    f.sync_all()?;
     drop(f);
-    std::fs::rename(&tmp, path)
+    // Windows: a virus scanner or indexer briefly holding the target makes the rename fail.
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(&tmp, path) {
+            Err(_) if cfg!(windows) && tries < 4 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
 }
 
 impl Config {

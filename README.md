@@ -196,6 +196,8 @@ open-clipboard debug on|off    Write a debug log (also applies to a running inst
 | GIF cache | `~/.cache/open-clipboard/gifs/` | `%LOCALAPPDATA%\open-clipboard\gifs\` |
 | Debug log | `~/.local/share/open-clipboard/debug.log` | `%APPDATA%\open-clipboard\debug.log` |
 
+If `history.bin` ever can't be read (for example after a Windows profile restore), it is kept as `history.bin.bak-<time>` in the history folder (the two newest are kept). Rename it back to `history.bin` to try again.
+
 ### Debug log
 
 If something doesn't work, turn on the debug log and reproduce the problem:

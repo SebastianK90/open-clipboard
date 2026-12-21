@@ -135,6 +135,7 @@ impl History {
                     let bak = path.with_extension(format!("bin.bak-{}", now()));
                     eprintln!("open-clipboard: cannot read {}, moved it to {}", path.display(), bak.display());
                     let _ = std::fs::rename(path, &bak);
+                    prune_backups(path, 2);
                     History::default()
                 }
             },
@@ -270,8 +271,29 @@ pub fn flush() {
 }
 
 pub fn write_atomic(bytes: Vec<u8>) {
-    if let Some(data) = protect(bytes) {
-        let _ = crate::config::write_atomic(&History::path(), &data, true);
+    if let Some(data) = protect(bytes)
+        && let Err(e) = crate::config::write_atomic(&History::path(), &data, true)
+    {
+        eprintln!("open-clipboard: cannot save {}: {e}", History::path().display());
+    }
+}
+
+/// Keeps only the `keep` newest `history.bin.bak-<time>` files next to `path`.
+fn prune_backups(path: &std::path::Path, keep: usize) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
+    let prefix = format!("{name}.bak-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut baks: Vec<(u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            let t = n.strip_prefix(&prefix)?.parse().ok()?;
+            Some((t, e.path()))
+        })
+        .collect();
+    baks.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, p) in baks.into_iter().skip(keep) {
+        let _ = std::fs::remove_file(p);
     }
 }
 
@@ -318,6 +340,16 @@ mod tests {
         assert!(!path.exists());
         let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
         assert!(kept.iter().any(|n| n.starts_with("history.bin.bak-")), "{kept:?}");
+        // Old backups are cleaned up: only the two newest stay.
+        for t in [1u64, 2, 3] {
+            std::fs::write(dir.join(format!("history.bin.bak-{t}")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("unrelated.bak-1"), b"x").unwrap();
+        prune_backups(&path, 2);
+        let mut kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(!kept.contains(&"history.bin.bak-1".to_string()) && !kept.contains(&"history.bin.bak-2".to_string()), "{kept:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

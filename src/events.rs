@@ -13,6 +13,8 @@ pub enum AppEvent {
     /// Open the popup on the settings page (tray menu, `settings` command).
     Settings,
     Clipboard(Content),
+    /// Another app put something on the clipboard that must not be read (password manager).
+    ClipboardHidden,
     #[cfg_attr(windows, allow(dead_code))]
     ClipboardCleared,
     Quit,

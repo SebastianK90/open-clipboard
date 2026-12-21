@@ -16,6 +16,7 @@ const MAX_IMAGE_DIM: usize = 8192;
 impl ClipboardHandler for Handler {
     fn on_clipboard_change(&mut self) -> CallbackResult {
         if excluded() {
+            events::send(AppEvent::ClipboardHidden);
             return CallbackResult::Next;
         }
         if let Some(c) = read(&mut self.0)

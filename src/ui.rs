@@ -152,6 +152,10 @@ pub struct App {
     look: crate::system::Look,
     /// Typed but not yet saved API keys, and whether a key is stored, per GIF provider.
     gif_input: String,
+    /// What is on the system clipboard as far as we know, put back after an insert.
+    /// shortcut: content we can't read (file lists, other formats) keeps the last known value;
+    /// snapshot every format if that matters.
+    last_clip: Option<Content>,
     gif_stored: [Option<Result<bool, String>>; 2],
     /// GIPHY key from the credential store (None until loaded), trending terms, shown GIFs.
     gif_key: Option<Result<gifs::Keys, String>>,
@@ -185,22 +189,47 @@ fn recent_gifs_path() -> std::path::PathBuf {
 
 /// Never log typed text (key presses, Shift state, search, API key fields) or clipboard content.
 /// Insert is fine: it only carries entries of the built-in emoji/kaomoji/symbol catalog.
+/// Debug log allowlist: only messages that carry no clipboard, typed or downloaded content.
+/// New variants stay out of the log until they are added here.
 fn loggable(msg: &Message) -> bool {
-    !matches!(
-        msg,
-        Message::Thumb(..)
-            | Message::GifKey(..)
-            | Message::GifKeyInput(..)
-            | Message::App(AppEvent::Clipboard(..))
-            | Message::Pasted(..)
-            | Message::SettingsPaste(..)
-            | Message::Key(..)
-            | Message::Modifiers(..)
-            | Message::Query(..)
-            | Message::RateInput(..)
-            | Message::GifAnim(..)
-            | Message::Tick
-    )
+    match msg {
+        Message::App(ev) => !matches!(ev, AppEvent::Clipboard(..)),
+        Message::Window(_, ev) => !matches!(ev, window::Event::FileHovered(..) | window::Event::FileDropped(..)),
+        Message::SipFont(..)
+        | Message::MonitorSize(..)
+        | Message::Tab(..)
+        | Message::Group(..)
+        | Message::Pick(..)
+        | Message::Pin(..)
+        | Message::Delete(..)
+        | Message::ClearAll
+        | Message::Reopen(..)
+        | Message::InsertPending
+        | Message::ClearPending
+        | Message::SkinTone(..)
+        | Message::Set(..)
+        | Message::Record(..)
+        | Message::ConfigureDesktopShortcuts
+        | Message::RequestPastePermission
+        | Message::Drag
+        | Message::Resize
+        | Message::CloseIfUnfocused
+        | Message::Menu(..)
+        | Message::Close
+        | Message::CatWheel(..)
+        | Message::CatScrolled(..)
+        | Message::CatStep(..)
+        | Message::ListScrolled(..)
+        | Message::GifProvider(..)
+        | Message::GifKeySave
+        | Message::GifKeyDelete
+        | Message::GifSearch(..)
+        | Message::GifPick(..)
+        | Message::DragEnd => true,
+        #[cfg(target_os = "linux")]
+        Message::FinishPasteAndReopen(..) => true,
+        _ => false,
+    }
 }
 
 pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
@@ -217,6 +246,7 @@ pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
         last_pos,
         screen_size: None,
         gif_input: Default::default(),
+        last_clip: None,
         gif_stored: Default::default(),
         gif_key: None,
         gif_source: None,
@@ -555,6 +585,10 @@ impl App {
         let Some(item) = self.history.get(id) else { return Task::none() };
         let content = item.content.clone();
         clip::set(&content, plain);
+        self.last_clip = Some(match &content {
+            Content::Text { text, .. } if plain => Content::Text { text: text.clone(), html: None },
+            c => c.clone(),
+        });
         if self.history.add(content, self.cfg.max_items) {
             self.save_history();
         }
@@ -609,7 +643,7 @@ impl App {
 
     fn finish_paste_and_reopen(&mut self, use_reopen_id: bool, reconfigured_at: Option<std::time::Instant>) -> Task<Message> {
         let close = self.close();
-        let previous = self.cfg.clipboard_enabled.then(|| self.history.items.first().map(|i| i.content.clone())).flatten();
+        let previous = self.last_clip.clone();
         let restore_gen = RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
         // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
@@ -760,6 +794,7 @@ impl App {
             }
             Message::App(AppEvent::Clipboard(c)) => {
                 RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.last_clip = Some(c.clone());
                 if !self.cfg.clipboard_enabled {
                     return Task::none();
                 }
@@ -775,11 +810,16 @@ impl App {
                 Task::none()
             }
             Message::App(AppEvent::ClipboardCleared) => {
-                if self.cfg.restore_empty_clipboard
-                    && let Some(top) = self.history.items.first()
-                {
-                    clip::set(&top.content, false);
+                self.last_clip = self.history.items.first().filter(|_| self.cfg.restore_empty_clipboard).map(|top| top.content.clone());
+                if let Some(c) = &self.last_clip {
+                    clip::set(c, false);
                 }
+                Task::none()
+            }
+            Message::App(AppEvent::ClipboardHidden) => {
+                // A password must neither be put back later nor be overwritten by a pending restore.
+                RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.last_clip = None;
                 Task::none()
             }
             Message::SipFont(ok) => {
@@ -2501,5 +2541,23 @@ fn card_button(t: &Theme, status: button::Status, dark: bool, selected: bool) ->
         text_color: t.palette().text,
         border: Border { color: if selected { t.palette().text } else { border }, width: if selected { 2.0 } else { 1.0 }, radius: 5.0.into() },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_log_skips_content() {
+        let gif: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GIF89a"[..]);
+        assert!(!loggable(&Message::GifReady(Ok((std::path::PathBuf::from("/tmp/a.gif"), gif)))));
+        assert!(!loggable(&Message::Insert("🙂", false)));
+        assert!(!loggable(&Message::Query("secret".into())));
+        assert!(!loggable(&Message::GifKeyInput("key".into())));
+        assert!(!loggable(&Message::App(AppEvent::Clipboard(Content::Text { text: "x".into(), html: None }))));
+        assert!(loggable(&Message::App(AppEvent::ClipboardHidden)));
+        assert!(loggable(&Message::Close));
+        assert!(loggable(&Message::Pick(1, false)));
     }
 }

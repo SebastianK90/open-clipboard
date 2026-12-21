@@ -65,6 +65,14 @@ pub async fn paste(keys_cfg: String, delay_ms: u64) -> bool {
     tokio::task::spawn_blocking(move || enigo_paste(k)).await.unwrap_or(false)
 }
 
+/// Windows: the virtual key V, not the character "v". On a layout without "v" (Cyrillic,
+/// Greek) enigo would type the character as text, and Ctrl+text is no paste.
+#[cfg(windows)]
+const V_KEY: enigo::Key = enigo::Key::V;
+/// X11: enigo maps the keysym to the current layout's key, or remaps a spare keycode to it.
+#[cfg(not(windows))]
+const V_KEY: enigo::Key = enigo::Key::Unicode('v');
+
 fn enigo_paste(k: Keys) -> bool {
     use enigo::{Direction::*, Enigo, Key, Keyboard, Settings};
     let Ok(mut e) = Enigo::new(&Settings::default()) else {
@@ -72,8 +80,8 @@ fn enigo_paste(k: Keys) -> bool {
         return false;
     };
     let (mods, key): (&[Key], Key) = match k {
-        Keys::CtrlV => (&[Key::Control], Key::Unicode('v')),
-        Keys::CtrlShiftV => (&[Key::Control, Key::Shift], Key::Unicode('v')),
+        Keys::CtrlV => (&[Key::Control], V_KEY),
+        Keys::CtrlShiftV => (&[Key::Control, Key::Shift], V_KEY),
         Keys::ShiftInsert => (&[Key::Shift], Key::Insert),
     };
     for m in mods {
@@ -117,14 +125,19 @@ pub mod uinput {
             Keys::ShiftInsert => &[KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_INSERT],
         };
         let ev = |c: KeyCode, v| InputEvent::new(EventType::KEY.0, c.0, v);
+        let mut ok = true;
         for c in seq {
-            dev.emit(&[ev(*c, 1)]).ok()?;
+            ok = dev.emit(&[ev(*c, 1)]).is_ok();
+            if !ok {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
+        // Release every key even after a failed press, so no modifier stays held down.
         for c in seq.iter().rev() {
-            dev.emit(&[ev(*c, 0)]).ok()?;
+            ok &= dev.emit(&[ev(*c, 0)]).is_ok();
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
-        Some(())
+        ok.then_some(())
     }
 }
