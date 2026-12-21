@@ -1,0 +1,2 @@
+# Data files are split on blank lines ("\n\n"); CRLF checkouts on Windows would break that.
+* text=auto eol=lf
