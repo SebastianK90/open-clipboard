@@ -186,6 +186,7 @@ open-clipboard emoji           Show/hide the emoji panel
 open-clipboard settings        Open Settings
 open-clipboard quit            Quit the running instance
 open-clipboard autostart on|off
+open-clipboard debug on|off    Write a debug log (also applies to a running instance)
 ```
 
 | Purpose | Linux | Windows |
@@ -193,6 +194,7 @@ open-clipboard autostart on|off
 | Configuration | `~/.config/open-clipboard/config.json` | `%APPDATA%\open-clipboard\config.json` |
 | History & tokens | `~/.local/share/open-clipboard/` | `%APPDATA%\open-clipboard\` |
 | GIF cache | `~/.cache/open-clipboard/gifs/` | `%LOCALAPPDATA%\open-clipboard\gifs\` |
+| Debug log | `~/.local/share/open-clipboard/debug.log` | `%APPDATA%\open-clipboard\debug.log` |
 
 ---
 

@@ -123,11 +123,23 @@ impl History {
     }
 
     pub fn load(keep_unpinned: bool) -> Self {
-        let mut h: History = std::fs::read(Self::path())
-            .ok()
-            .and_then(unprotect)
-            .and_then(|b| postcard::from_bytes(&b).ok())
-            .unwrap_or_default();
+        Self::load_from(&Self::path(), keep_unpinned)
+    }
+
+    fn load_from(path: &std::path::Path, keep_unpinned: bool) -> Self {
+        let mut h: History = match std::fs::read(path) {
+            Ok(raw) => match unprotect(raw).and_then(|b| postcard::from_bytes(&b).ok()) {
+                Some(h) => h,
+                None => {
+                    // Unreadable (DPAPI failure, format change): keep it aside so the next save can't wipe the pins.
+                    let bak = path.with_extension(format!("bin.bak-{}", now()));
+                    eprintln!("open-clipboard: cannot read {}, moved it to {}", path.display(), bak.display());
+                    let _ = std::fs::rename(path, &bak);
+                    History::default()
+                }
+            },
+            Err(_) => History::default(),
+        };
         if !keep_unpinned {
             h.clear_unpinned();
         }
@@ -294,5 +306,18 @@ mod tests {
         let bytes = h.snapshot(false);
         let back: History = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(back.items.len(), 1);
+    }
+
+    #[test]
+    fn unreadable_file_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("oc-hist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.bin");
+        std::fs::write(&path, [0xFFu8; 7]).unwrap();
+        assert!(History::load_from(&path, true).items.is_empty());
+        assert!(!path.exists());
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        assert!(kept.iter().any(|n| n.starts_with("history.bin.bak-")), "{kept:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

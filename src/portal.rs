@@ -15,8 +15,7 @@ use ashpd::desktop::{PersistMode, Session};
 use iced::futures::StreamExt;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -29,7 +28,6 @@ pub const APP_ID: &str = "io.github.open_clipboard";
 
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/bmp", "image/x-bmp"];
-const MAX_BYTES: usize = 64 << 20;
 
 static RT: OnceLock<Runtime> = OnceLock::new();
 static REGISTERED: OnceCell<()> = OnceCell::const_new();
@@ -41,7 +39,7 @@ fn is_gnome() -> bool {
 }
 
 fn debug_on() -> bool {
-    std::env::var_os("OC_DEBUG").is_some()
+    crate::debug::on()
 }
 
 struct RdSession {
@@ -317,10 +315,10 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                         };
                         drop(io);
                         tokio::task::spawn_blocking(move || {
-                            let Some(text) = text_fd.and_then(|fd| read_fd(OwnedFd::from(fd))).and_then(|b| String::from_utf8(b).ok()) else {
+                            let Some(text) = text_fd.and_then(|fd| crate::clip::read_pipe(File::from(OwnedFd::from(fd)))).and_then(|b| String::from_utf8(b).ok()) else {
                                 return;
                             };
-                            let html = html_fd.and_then(|fd| read_fd(OwnedFd::from(fd))).and_then(|b| String::from_utf8(b).ok());
+                            let html = html_fd.and_then(|fd| crate::clip::read_pipe(File::from(OwnedFd::from(fd)))).and_then(|b| String::from_utf8(b).ok());
                             let c = Content::Text { text, html };
                             if !crate::clip::take_ignored(c.hash64()) {
                                 events::send(AppEvent::Clipboard(c));
@@ -332,7 +330,7 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                         drop(io);
                         if let Some(fd) = fd {
                             tokio::task::spawn_blocking(move || {
-                                if let Some(c) = read_fd(OwnedFd::from(fd)).and_then(|b| crate::clip::encoded_to_content(&b, png))
+                                if let Some(c) = crate::clip::read_pipe(File::from(OwnedFd::from(fd))).and_then(|b| crate::clip::encoded_to_content(&b, png))
                                     && !crate::clip::take_ignored(c.hash64())
                                 {
                                     events::send(AppEvent::Clipboard(c));
@@ -370,8 +368,7 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
                     };
                     let ok = match data {
                         Some(bytes) => tokio::task::spawn_blocking(move || {
-                            let mut f = File::from(OwnedFd::from(fd));
-                            f.write_all(&bytes).is_ok()
+                            crate::clip::write_pipe(File::from(OwnedFd::from(fd)), &bytes)
                         })
                         .await
                         .unwrap_or(false),
@@ -389,28 +386,6 @@ fn start_portal_clipboard(rd: Arc<RdSession>) {
         CLIP_OWNED.store(false, Ordering::Relaxed);
     });
     *rd.clip_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-}
-
-/// Reads a portal pipe until EOF, giving up on stalled sources (>2 s) or oversized payloads.
-fn read_fd(fd: OwnedFd) -> Option<Vec<u8>> {
-    let mut f = File::from(fd);
-    let mut out = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut p, 1, 2000) } <= 0 {
-            return None;
-        }
-        match f.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-        if out.len() > MAX_BYTES {
-            return None;
-        }
-    }
 }
 
 pub fn set_clipboard_content(c: Content) {
@@ -455,7 +430,7 @@ pub async fn get_clipboard_text() -> Option<String> {
         let mime = (*CLIP_TEXT_MIME.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or(TEXT_MIMES[0]);
         let fd = cb.selection_read(&rd.session, mime).await.ok()?;
         drop(io);
-        tokio::task::spawn_blocking(move || read_fd(OwnedFd::from(fd)).and_then(|b| String::from_utf8(b).ok()))
+        tokio::task::spawn_blocking(move || crate::clip::read_pipe(File::from(OwnedFd::from(fd))).and_then(|b| String::from_utf8(b).ok()))
             .await
             .ok()
             .flatten()

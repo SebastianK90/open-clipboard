@@ -13,6 +13,8 @@ fn dispatch(line: &str) {
         "emoji" => events::send(AppEvent::Toggle(Panel::Emoji)),
         "settings" => events::send(AppEvent::Settings),
         "quit" => events::send(AppEvent::Quit),
+        "debug-on" => crate::debug::apply(true),
+        "debug-off" => crate::debug::apply(false),
         _ => {}
     }
 }

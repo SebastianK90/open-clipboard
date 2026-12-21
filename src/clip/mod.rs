@@ -2,17 +2,22 @@
 //! Windows, macOS and X11 use arboard + clipboard-master (native change notifications).
 use crate::history::Content;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 mod generic;
 #[cfg(target_os = "linux")]
 mod wayland;
 
 /// Hashes of content we put on the clipboard ourselves, so the watcher skips them once.
-static IGNORE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// Entries expire: on Wayland our own offers are skipped before hashing, so an entry would
+/// otherwise linger and swallow a later identical copy from another app.
+static IGNORE: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+const IGNORE_TTL: Duration = Duration::from_secs(2);
 
 pub(crate) fn take_ignored(hash: u64) -> bool {
     let mut v = IGNORE.lock().unwrap();
-    match v.iter().position(|h| *h == hash) {
+    v.retain(|(_, t)| t.elapsed() < IGNORE_TTL);
+    match v.iter().position(|(h, _)| *h == hash) {
         Some(i) => {
             v.remove(i);
             true
@@ -52,7 +57,8 @@ pub fn set(content: &Content, plain: bool) {
     };
     {
         let mut v = IGNORE.lock().unwrap();
-        v.push(c.hash64());
+        v.retain(|(_, t)| t.elapsed() < IGNORE_TTL);
+        v.push((c.hash64(), Instant::now()));
         if v.len() > 16 {
             v.remove(0);
         }
@@ -111,6 +117,70 @@ pub fn set_gif(path: &std::path::Path, gif: Arc<[u8]>) {
     generic::put(generic::Put::Files(vec![path.to_path_buf()]));
 }
 
+/// Pipe I/O limits for clipboard transfers with other apps: a stalled or trickling peer
+/// must not hold one of our threads forever.
+#[cfg(target_os = "linux")]
+const PIPE_MAX_BYTES: usize = 64 << 20;
+#[cfg(target_os = "linux")]
+const PIPE_IDLE: i32 = 2000;
+#[cfg(target_os = "linux")]
+const PIPE_TOTAL: Duration = Duration::from_secs(10);
+
+#[cfg(target_os = "linux")]
+fn wait(f: &std::fs::File, events: i16, start: Instant) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd { fd: f.as_raw_fd(), events, revents: 0 };
+    start.elapsed() < PIPE_TOTAL && unsafe { libc::poll(&mut p, 1, PIPE_IDLE) } > 0
+}
+
+/// Reads a clipboard pipe until EOF; None if the source stalls (>2 s idle, >10 s total) or sends >64 MiB.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_pipe(mut f: std::fs::File) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let start = Instant::now();
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if !wait(&f, libc::POLLIN, start) {
+            return None;
+        }
+        match f.read(&mut buf) {
+            Ok(0) => return Some(out),
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {}
+            Err(_) => return None,
+        }
+        if out.len() > PIPE_MAX_BYTES {
+            return None;
+        }
+    }
+}
+
+/// Writes `data` to a clipboard pipe, giving up if the reader stalls (same limits as `read_pipe`).
+#[cfg(target_os = "linux")]
+pub(crate) fn write_pipe(mut f: std::fs::File, data: &[u8]) -> bool {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    // Non-blocking, so a big write can't block past the poll timeout.
+    unsafe {
+        let fl = libc::fcntl(f.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(f.as_raw_fd(), libc::F_SETFL, fl | libc::O_NONBLOCK);
+    }
+    let start = Instant::now();
+    let mut rest = data;
+    while !rest.is_empty() {
+        if !wait(&f, libc::POLLOUT, start) {
+            return false;
+        }
+        match f.write(rest) {
+            Ok(n) => rest = &rest[n..],
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock) => {}
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 #[cfg(target_os = "linux")]
 fn file_uri(path: &std::path::Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -163,6 +233,19 @@ pub fn encoded_to_content(bytes: &[u8], is_png: bool) -> Option<Content> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    #[test]
+    fn pipe_roundtrip_and_stalled_reader() {
+        let data = vec![7u8; 300_000];
+        let (r, w) = std::io::pipe().unwrap();
+        let d = data.clone();
+        let writer = std::thread::spawn(move || super::write_pipe(std::fs::File::from(std::os::fd::OwnedFd::from(w)), &d));
+        assert_eq!(super::read_pipe(std::fs::File::from(std::os::fd::OwnedFd::from(r))).as_deref(), Some(&data[..]));
+        assert!(writer.join().unwrap());
+        // Nobody reads: the writer gives up instead of blocking forever.
+        let (_r, w) = std::io::pipe().unwrap();
+        assert!(!super::write_pipe(std::fs::File::from(std::os::fd::OwnedFd::from(w)), &data));
+    }
+
     #[test]
     fn file_uri_escapes() {
         assert_eq!(super::file_uri(std::path::Path::new("/home/a b/ä.gif")), "file:///home/a%20b/%C3%A4.gif");

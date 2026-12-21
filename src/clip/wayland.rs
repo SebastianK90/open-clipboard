@@ -18,7 +18,6 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event
 
 const TEXT_MIMES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 const IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/bmp", "image/x-bmp"];
-const MAX_BYTES: usize = 64 << 20;
 const MAX_IO_THREADS: usize = 8;
 
 static IO_THREADS: AtomicUsize = AtomicUsize::new(0);
@@ -168,7 +167,7 @@ fn run(conn: Connection, mut queue: EventQueue<State>, mut st: State, mut wake: 
                     let fd = st.current.as_ref().zip(st.text_mime).and_then(|(o, m)| receive(o, m));
                     // Read on another thread: if the selection is our own, this loop serves it.
                     if !spawn_bounded(move || {
-                        let _ = tx.send(fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok()));
+                        let _ = tx.send(fd.and_then(crate::clip::read_pipe).and_then(|b| String::from_utf8(b).ok()));
                     }) {
                         // Drop fd/tx if saturated; caller receives None.
                     }
@@ -215,15 +214,15 @@ impl State {
                 let text_fd = receive(&offer, t);
                 let html_fd = if has_html { receive(&offer, "text/html") } else { None };
                 spawn_bounded(move || {
-                    let Some(text) = text_fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok()) else { return };
-                    let html = html_fd.and_then(read_all).and_then(|b| String::from_utf8(b).ok());
+                    let Some(text) = text_fd.and_then(crate::clip::read_pipe).and_then(|b| String::from_utf8(b).ok()) else { return };
+                    let html = html_fd.and_then(crate::clip::read_pipe).and_then(|b| String::from_utf8(b).ok());
                     deliver(Content::Text { text, html });
                 });
             } else if let Some(m) = image {
                 let png = *m == "image/png";
                 if let Some(fd) = receive(&offer, m) {
                     spawn_bounded(move || {
-                        if let Some(c) = read_all(fd).and_then(|b| encoded_to_content(&b, png)) {
+                        if let Some(c) = crate::clip::read_pipe(fd).and_then(|b| encoded_to_content(&b, png)) {
                             deliver(c);
                         }
                     });
@@ -244,27 +243,6 @@ fn receive(offer: &Offer, mime: &str) -> Option<File> {
     let (r, w) = std::io::pipe().ok()?;
     offer.receive(mime.to_string(), OwnedFd::from(w).as_fd());
     Some(File::from(OwnedFd::from(r)))
-}
-
-/// Reads until EOF, but gives up on sources that stall (>2 s without data) or are huge.
-fn read_all(mut f: File) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut p, 1, 2000) } <= 0 {
-            return None;
-        }
-        match f.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
-        }
-        if out.len() > MAX_BYTES {
-            return None;
-        }
-    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -314,7 +292,7 @@ impl Dispatch<Source, Payload> for State {
                     let data = data.clone();
                     // Large images: write off-thread so the event loop never blocks.
                     spawn_bounded(move || {
-                        let _ = File::from(fd).write_all(&data);
+                        crate::clip::write_pipe(File::from(fd), &data);
                     });
                 }
             }
