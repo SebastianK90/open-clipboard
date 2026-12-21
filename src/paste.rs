@@ -52,11 +52,12 @@ pub async fn paste(keys_cfg: String, delay_ms: u64) -> bool {
             Keys::CtrlShiftV => vec![CTRL, SHIFT, V],
             Keys::ShiftInsert => vec![SHIFT, INSERT],
         };
+        let start = std::time::Instant::now();
         let portal = crate::portal::send_keysyms(syms).await;
         if portal.is_ok() {
             return true;
         }
-        if tokio::task::spawn_blocking(move || uinput::send(k)).await.ok().flatten().is_some() {
+        if start.elapsed() < crate::portal::PASTE_DEADLINE && tokio::task::spawn_blocking(move || uinput::send(k)).await.ok().flatten().is_some() {
             return true;
         }
         eprintln!("open-clipboard: auto-paste failed ({}); the entry is on the clipboard, press Ctrl+V", portal.unwrap_err());

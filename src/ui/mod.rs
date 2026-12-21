@@ -82,6 +82,7 @@ pub enum Message {
     SkinTone(u8),
     Thumb(u64, image::Handle),
     Set(Setting),
+    Autostart(bool),
     Record(Panel),
     ConfigureDesktopShortcuts,
     RequestPastePermission,
@@ -135,6 +136,8 @@ pub struct App {
     pending: String,
     recording: Option<Panel>,
     status: Option<String>,
+    /// Whether the app starts at login, read from the system when the settings open.
+    autostart: bool,
     mods: Modifiers,
     menu: Option<u64>,
     cat_scroll: (f32, f32),
@@ -204,6 +207,7 @@ fn loggable(msg: &Message) -> bool {
         | Message::ClearPending
         | Message::SkinTone(..)
         | Message::Set(..)
+        | Message::Autostart(..)
         | Message::Record(..)
         | Message::ConfigureDesktopShortcuts
         | Message::RequestPastePermission
@@ -275,6 +279,7 @@ impl App {
             pending: String::new(),
             recording: None,
             status: None,
+            autostart: false,
             mods: Modifiers::default(),
             menu: None,
             cat_scroll: (0.0, 0.0),
@@ -623,6 +628,7 @@ impl App {
                     self.open(Panel::Clipboard)
                 };
                 self.tab = Tab::Settings;
+                self.autostart = crate::integration::autostart_enabled();
                 let load = (0..GIF_PROVIDERS.len()).map(|i| Task::perform(secrets::has_key(GIF_PROVIDERS[i].0), move |r| Message::GifKeyStatus(i, r)));
                 task.chain(Task::batch(load))
             }
@@ -883,6 +889,11 @@ impl App {
                     (n, false) => self.update(Message::Set(Setting::RateWindow(n))),
                 }
             }
+            Message::Autostart(on) => {
+                self.status = crate::integration::autostart(on).err();
+                self.autostart = crate::integration::autostart_enabled();
+                Task::none()
+            }
             Message::Record(p) => {
                 self.recording = Some(p);
                 self.status = Some(t("Tastenkombination drücken … (Esc bricht ab)", "Press a key combination … (Esc cancels)").into());
@@ -979,6 +990,10 @@ impl App {
             }
             if let Some(name) = key_name(&key) {
                 let combo = Combo { ctrl: mods.control(), alt: mods.alt(), shift: mods.shift(), sup: mods.logo(), key: name };
+                if !combo.is_global() {
+                    self.status = Some(t("Bitte mit Strg, Alt oder Win kombinieren (Esc bricht ab)", "Combine it with Ctrl, Alt or Win (Esc cancels)").into());
+                    return Task::none();
+                }
                 match panel {
                     Panel::Clipboard => self.cfg.hotkey_clipboard = combo.to_string(),
                     Panel::Emoji => self.cfg.hotkey_emoji = combo.to_string(),
@@ -1323,6 +1338,17 @@ mod tests {
         assert_eq!((a.tab, a.query.as_str()), (Tab::Emoji, ""));
         press(&mut a, Key::Named(Named::Tab), Modifiers::SHIFT);
         assert_eq!(a.tab, Tab::Home);
+    }
+
+    #[test]
+    fn recording_a_shortcut_refuses_a_bare_letter() {
+        let mut a = app(Tab::Settings, &[]);
+        let before = a.cfg.hotkey_clipboard.clone();
+        let _ = a.update(Message::Record(Panel::Clipboard));
+        for mods in [Modifiers::empty(), Modifiers::SHIFT] {
+            press(&mut a, Key::Character("v".into()), mods);
+            assert_eq!((a.recording, &a.cfg.hotkey_clipboard), (Some(Panel::Clipboard), &before), "keeps waiting for a usable one");
+        }
     }
 
     #[test]
