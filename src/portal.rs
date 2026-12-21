@@ -49,11 +49,21 @@ struct RdSession {
     clip_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-impl Drop for RdSession {
-    fn drop(&mut self) {
-        if let Some(t) = self.clip_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+/// Puts `new` in place and ends the old session. Its clipboard watcher holds an `Arc` to the
+/// session, so it never stops by itself.
+fn replace_rd(current: &mut Option<Arc<RdSession>>, new: Option<Arc<RdSession>>) {
+    // The watcher of a new session has already set this.
+    if new.as_ref().is_none_or(|n| n.clipboard.is_none()) {
+        CLIP_ACTIVE.store(false, Ordering::Relaxed);
+        CLIP_OWNED.store(false, Ordering::Relaxed);
+    }
+    if let Some(old) = std::mem::replace(current, new) {
+        if let Some(t) = old.clip_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
             t.abort();
         }
+        rt().spawn(async move {
+            let _ = old.session.close().await;
+        });
     }
 }
 
@@ -458,7 +468,7 @@ pub fn init_remote_desktop(want_clipboard: bool, restore_empty: bool) {
     rt().spawn(async move {
         let mut g = RD.lock().await;
         match open_rd(want_clipboard).await {
-            Ok(s) => *g = Some(s),
+            Ok(s) => replace_rd(&mut g, Some(s)),
             Err(e) => eprintln!("open-clipboard: RemoteDesktop portal unavailable ({e}); using uinput if permitted"),
         }
     });
@@ -498,11 +508,8 @@ pub async fn send_keysyms(keysyms: Vec<i32>) -> Result<(), String> {
             if ok {
                 return Ok(());
             }
-            *g = if attempt == 0 {
-                open_rd(WANT_CLIPBOARD.load(Ordering::Relaxed)).await.ok()
-            } else {
-                None
-            };
+            let new = if attempt == 0 { open_rd(WANT_CLIPBOARD.load(Ordering::Relaxed)).await.ok() } else { None };
+            replace_rd(&mut g, new);
         }
         Err("RemoteDesktop session failed".to_string())
     })

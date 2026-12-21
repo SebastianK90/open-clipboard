@@ -328,8 +328,21 @@ impl App {
     }
 
     fn save_history(&self) {
-        let bytes = self.history.snapshot(self.cfg.persist_history);
-        history::save_async(bytes);
+        history::save_async(self.history.snapshot(self.cfg.persist_history));
+    }
+
+    /// Changes the history, drops the thumbnails of removed entries, and keeps the same entry
+    /// selected; if that one is gone, the entry now in its place.
+    fn change_history<T>(&mut self, change: impl FnOnce(&mut History) -> T) -> T {
+        let selected = self.history_view().get(self.selected).map(|i| i.id);
+        let result = change(&mut self.history);
+        self.thumbs.retain(|id, _| self.history.get(*id).is_some());
+        if self.tab == Tab::Clipboard {
+            let view = self.history_view();
+            let pos = view.iter().position(|i| Some(i.id) == selected);
+            self.selected = pos.unwrap_or(self.selected.min(view.len().saturating_sub(1)));
+        }
+        result
     }
 
     fn save_recent(&self) {
@@ -451,6 +464,7 @@ impl App {
     fn close(&mut self) -> Task<Message> {
         self.recording = None;
         self.dragging = false;
+        self.free_gif_anims();
         self.cfg.save();
         if self.cfg.window_position == WindowPosition::Tray && self.tab != Tab::Welcome {
             self.sync_kwin();
@@ -527,7 +541,13 @@ impl App {
     }
 
     fn finish_paste_and_reopen(&mut self, use_reopen_id: bool, reconfigured_at: Option<std::time::Instant>) -> Task<Message> {
+        // The GIF tab comes back in a moment: don't download its previews again.
+        // shortcut: if the paste fails the panel stays closed and they stay until it was used again.
+        let anims = std::mem::take(&mut self.gif_anims);
         let close = self.close();
+        if self.cfg.reopen_after_insert {
+            self.gif_anims = anims;
+        }
         let previous = self.last_clip.clone();
         let restore_gen = RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
@@ -559,12 +579,8 @@ impl App {
         .then(move |pasted| if pasted && reopen { Task::done(Message::Reopen(use_reopen_id)) } else { Task::none() }))
     }
 
-    fn apply_settings(&mut self) {
-        self.cfg.save();
+    fn apply_hotkeys(&mut self) {
         self.status = hotkey::apply(&self.cfg).err();
-        self.history.trim(self.cfg.max_items);
-        self.thumbs.retain(|id, _| self.history.get(*id).is_some());
-        self.save_history();
     }
 
     fn move_selection(&mut self, delta: isize) -> Task<Message> {
@@ -639,8 +655,8 @@ impl App {
                     return Task::none();
                 }
                 let is_img = matches!(c, Content::Image { .. });
-                if self.history.add(c, self.cfg.max_items) {
-                    self.thumbs.retain(|id, _| self.history.get(*id).is_some());
+                let max = self.cfg.max_items;
+                if self.change_history(|h| h.add(c, max)) {
                     self.save_history();
                     let top = &self.history.items[0];
                     if is_img && !self.thumbs.contains_key(&top.id) {
@@ -729,6 +745,7 @@ impl App {
                     window::Event::Closed => {
                         self.window = None;
                         self.dragging = false;
+                        self.free_gif_anims();
                     }
                     window::Event::Moved(p) if self.tab != Tab::Welcome => {
                         self.last_pos = Some(p);
@@ -789,14 +806,12 @@ impl App {
                 Task::none()
             }
             Message::Delete(id) => {
-                self.history.remove(id);
-                self.thumbs.remove(&id);
+                self.change_history(|h| h.remove(id));
                 self.save_history();
                 Task::none()
             }
             Message::ClearAll => {
-                self.history.clear_unpinned();
-                self.thumbs.retain(|id, _| self.history.get(*id).is_some());
+                self.change_history(History::clear_unpinned);
                 self.save_history();
                 Task::none()
             }
@@ -821,16 +836,25 @@ impl App {
             }
             Message::Set(s) => {
                 set(&mut self.cfg, &s);
+                self.cfg.save();
+                // Only what the setting touches: binding the shortcuts again can open a desktop dialog.
                 match s {
+                    Setting::ClipboardEnabled(_) | Setting::EmojiEnabled(_) => self.apply_hotkeys(),
+                    Setting::MaxItems(max) => {
+                        self.change_history(|h| h.trim(max));
+                        self.save_history();
+                    }
+                    Setting::Persist(_) => self.save_history(),
                     Setting::WindowPosition(_) => self.sync_kwin(),
                     Setting::RateWindow(_) | Setting::RateMax(_) => gifs::set_rates(&self.cfg.gif_rates),
                     Setting::Language(_) => {
                         crate::i18n::set(&self.cfg.language);
                         crate::tray::relabel();
+                        // The desktop shows the shortcuts' names.
+                        self.apply_hotkeys();
                     }
-                    _ => {}
+                    Setting::AutoPaste(_) | Setting::ReopenAfterInsert(_) | Setting::PasteKeys(_) => {}
                 }
-                self.apply_settings();
                 Task::none()
             }
             m @ (Message::GifProvider(_)
@@ -926,7 +950,9 @@ impl App {
                 Some(_) => Task::none(),
                 None => {
                     let pos = crate::placement::reopen_position(self.cfg.window_position, self.last_pos);
-                    self.show(pos, use_reopen_id)
+                    let show = self.show(pos, use_reopen_id);
+                    // Previews that were still loading when the panel closed.
+                    if self.tab == Tab::Gif { show.chain(self.gif_load_anims()) } else { show }
                 }
             },
             Message::CatWheel(dy) => operation::scroll_by(CATS, scrollable::AbsoluteOffset { x: -dy, y: 0.0 }),
@@ -999,7 +1025,8 @@ impl App {
                     Panel::Emoji => self.cfg.hotkey_emoji = combo.to_string(),
                 }
                 self.recording = None;
-                self.apply_settings();
+                self.cfg.save();
+                self.apply_hotkeys();
             }
             return Task::none();
         }
@@ -1275,8 +1302,7 @@ mod tests {
         assert!(loggable(&Message::GifKeySave));
     }
 
-    /// An app without windows, files or system calls. Tests below only send messages whose
-    /// handlers don't write config, history or recents.
+    /// An app without windows or system calls; files go to a scratch directory (`config::base`).
     fn app(tab: Tab, clips: &[&str]) -> App {
         let mut history = History::default();
         for c in clips.iter().rev() {
@@ -1349,6 +1375,74 @@ mod tests {
             press(&mut a, Key::Character("v".into()), mods);
             assert_eq!((a.recording, &a.cfg.hotkey_clipboard), (Some(Panel::Clipboard), &before), "keeps waiting for a usable one");
         }
+    }
+
+    #[test]
+    fn the_same_entry_stays_selected_when_the_history_changes() {
+        let selected = |a: &App| a.history_view().get(a.selected).map(|i| i.id);
+        let copy = |a: &mut App, s: &str| {
+            let _ = a.update(Message::App(AppEvent::Clipboard(Content::Text { text: s.into(), html: None })));
+        };
+        let mut a = app(Tab::Clipboard, &["one", "two", "three"]);
+        a.selected = 1;
+        let two = selected(&a);
+        copy(&mut a, "new");
+        assert_eq!((a.selected, selected(&a)), (2, two));
+        copy(&mut a, "two");
+        assert_eq!((a.selected, selected(&a)), (0, two), "copied again: moves to the top");
+        // Deleting the last entry selects the one above it, down to an empty list.
+        a.selected = 3;
+        for left in [2, 1, 0, 0] {
+            press(&mut a, Key::Named(Named::Delete), Modifiers::empty());
+            assert_eq!(a.selected, left);
+        }
+        assert!(a.history.items.is_empty());
+        // Clear all keeps the pinned entry and its selection.
+        let mut a = app(Tab::Clipboard, &["one", "two", "three"]);
+        a.selected = 2;
+        press(&mut a, Key::Named(Named::Delete), Modifiers::empty());
+        let two = selected(&a);
+        a.history.toggle_pin(two.unwrap());
+        let _ = a.update(Message::ClearAll);
+        assert_eq!((a.selected, selected(&a)), (0, two));
+        // Other tabs have their own selection.
+        let mut a = app(Tab::Emoji, &["one"]);
+        a.selected = 7;
+        copy(&mut a, "new");
+        assert_eq!(a.selected, 7);
+    }
+
+    #[test]
+    fn unrelated_settings_leave_the_shortcuts_alone() {
+        let mut a = app(Tab::Settings, &["one", "two", "three"]);
+        // Binding the shortcuts would replace the status.
+        a.status = Some("shortcut taken".into());
+        for s in [Setting::RateMax(7), Setting::RateWindow(9), Setting::AutoPaste(false), Setting::Persist(true), Setting::MaxItems(2)] {
+            let _ = a.update(Message::Set(s));
+            assert_eq!(a.status.as_deref(), Some("shortcut taken"));
+        }
+        assert_eq!(a.history.items.len(), 2, "a smaller limit applies at once");
+    }
+
+    #[test]
+    fn closing_the_panel_frees_the_gif_previews() {
+        let gif = Gif { id: "a".into(), ..Default::default() };
+        let anim = || Message::GifAnim("a".into(), Anim::default());
+        let mut a = app(Tab::Gif, &[]);
+        a.window = Some(window::Id::unique());
+        a.gif_list = vec![gif];
+        let _ = a.update(anim());
+        let _ = a.update(Message::GifAnim("not shown".into(), Anim::default()));
+        assert_eq!(a.gif_anims.len(), 1);
+        // Kept while the panel only hides for the paste.
+        a.cfg.reopen_after_insert = true;
+        let _ = a.finish_paste_and_reopen(false, None);
+        assert_eq!((a.window, a.gif_anims.len()), (None, 1));
+        a.window = Some(window::Id::unique());
+        let _ = a.close();
+        assert!(a.gif_anims.is_empty());
+        let _ = a.update(anim());
+        assert!(a.gif_anims.is_empty(), "downloads that finish after closing are dropped");
     }
 
     #[test]
