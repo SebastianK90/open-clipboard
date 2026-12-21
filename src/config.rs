@@ -198,12 +198,18 @@ impl Config {
 
     /// Loads the config and returns whether the first-run system-tray notice should be shown.
     pub fn load() -> (Self, bool) {
-        let path = config_dir().join("config.json");
+        Self::load_from(&config_dir().join("config.json"))
+    }
+
+    fn load_from(path: &std::path::Path) -> (Self, bool) {
         let mut save = false;
-        let mut c = match std::fs::read(&path) {
+        let mut c = match std::fs::read(path) {
             Ok(b) => {
                 let mut c: Config = serde_json::from_slice(&b).unwrap_or_else(|e| {
-                    eprintln!("open-clipboard: invalid {}: {e}, using defaults", path.display());
+                    // Kept aside, as the defaults are saved over config.json below.
+                    let bak = path.with_extension("json.bak");
+                    eprintln!("open-clipboard: invalid {}: {e}, using defaults, old file is {}", path.display(), bak.display());
+                    let _ = std::fs::rename(path, &bak);
                     Config::default()
                 });
                 if c.layout < LAYOUT {
@@ -227,19 +233,37 @@ impl Config {
             save = true;
         }
         if save {
-            c.save();
+            c.save_to(path);
         }
         (c, show_welcome)
     }
 
     pub fn save(&self) {
-        let path = config_dir().join("config.json");
-        let _ = write_atomic(&path, &serde_json::to_vec_pretty(self).unwrap_or_default(), false);
+        self.save_to(&config_dir().join("config.json"));
+    }
+
+    fn save_to(&self, path: &std::path::Path) {
+        let _ = write_atomic(path, &serde_json::to_vec_pretty(self).unwrap_or_default(), false);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_config_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("oc-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let broken = r#"{"max_items": 200, "welcomed": true,}"#;
+        std::fs::write(&path, broken).unwrap();
+        assert_eq!(super::Config::load_from(&path).0.max_items, super::Config::default().max_items);
+        assert_eq!(std::fs::read_to_string(dir.join("config.json.bak")).unwrap(), broken);
+        // The new config.json is valid, so the next start leaves the backup alone.
+        super::Config::load_from(&path);
+        assert_eq!(std::fs::read_to_string(dir.join("config.json.bak")).unwrap(), broken);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn old_config_has_layout_zero() {
         let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();

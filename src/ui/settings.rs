@@ -71,6 +71,8 @@ impl App {
             .align_y(Alignment::Center)
         };
         let mut col = column![
+            text(t("Allgemein", "General")).size(15),
+            checkbox(self.autostart).label(t("Beim Anmelden automatisch starten", "Start automatically at login")).on_toggle(Message::Autostart),
             text(t("Panels", "Panels")).size(15),
             checkbox(c.clipboard_enabled).label(t("Zwischenablage-Verlauf", "Clipboard history")).on_toggle(|v| Message::Set(Setting::ClipboardEnabled(v))),
             checkbox(c.emoji_enabled).label(t("Emoji-, Kaomoji- und Symbol-Panel", "Emoji, kaomoji and symbol panel")).on_toggle(|v| Message::Set(Setting::EmojiEnabled(v))),
@@ -80,6 +82,9 @@ impl App {
         ]
         .spacing(8)
         .padding([4, 14]);
+        if let Some(s) = &self.status {
+            col = col.push(text(s.clone()).size(12));
+        }
         if wayland {
             col = col.push(
                 row![
@@ -208,9 +213,6 @@ impl App {
                 ))
                 .size(11),
             );
-        if let Some(s) = &self.status {
-            col = col.push(text(s.clone()).size(12));
-        }
         col = col.push(text(format!("{}: {}", t("Konfiguration", "Configuration"), crate::config::config_dir().join("config.json").display())).size(11));
         scrollable(col).direction(thin()).height(Length::Fill).into()
     }

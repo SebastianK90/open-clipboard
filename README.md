@@ -87,8 +87,9 @@ Open Settings in any of three ways:
 
 | Section | Options |
 | --- | --- |
+| **General** | **Start automatically at login** (same as `autostart on`). |
 | **Panels** | Enable or disable **Clipboard history** and the **Emoji / Kaomoji / Symbol panel** independently. |
-| **Shortcuts** | Customize both global shortcuts (*Change*, then press your combination). On Wayland, *"Change in system"* opens your desktop's shortcut dialog. |
+| **Shortcuts** | Customize both global shortcuts (*Change*, then press your combination; it needs Ctrl, Alt or Win unless it is a function key). On Wayland, *"Change in system"* opens your desktop's shortcut dialog. |
 | **Paste** | Toggle **Auto-paste** into the previous app, toggle **Reopen panel after inserting** *(off by default)*, choose **Paste keys** (`ctrl+v`, `ctrl+shift+v` for terminals, or `shift+insert`), and on Wayland re-request paste permission if needed. |
 | **History** | Toggle **Keep history after restart** *(off by default; pinned items are always kept)* and set **Max. entries** for unpinned items. |
 | **Appearance** | Choose the UI **Language** (*Auto* follows your system language; supports English, German, Czech, French, Italian, Japanese) and **Window position** (*Mouse position* by default, *Centered*, *System tray*, or *Last position*). Theme and accent color follow the OS automatically. |
@@ -113,7 +114,7 @@ Download the latest release from the [Releases page](https://github.com/Sebastia
 ### Windows
 
 1. Run `open-clipboard.exe`. Default shortcuts are **`Win+Alt+V`** (clipboard history) and **`Win+Alt+.`** (emoji panel), so they do not conflict with Windows' built-in `Win+V` / `Win+.` panels. You can change them to any other combination anytime in **Settings → Shortcuts**.
-2. *(Optional)* Enable autostart:
+2. *(Optional)* Enable autostart in **Settings → General**, or on the command line:
    ```cmd
    open-clipboard.exe autostart on
    ```
@@ -195,6 +196,8 @@ open-clipboard debug on|off    Write a debug log (also applies to a running inst
 | History & tokens | `~/.local/share/open-clipboard/` | `%APPDATA%\open-clipboard\` |
 | GIF cache | `~/.cache/open-clipboard/gifs/` | `%LOCALAPPDATA%\open-clipboard\gifs\` |
 | Debug log | `~/.local/share/open-clipboard/debug.log` | `%APPDATA%\open-clipboard\debug.log` |
+
+If `config.json` is invalid (for example a typo after editing it by hand), the app starts with default settings and keeps your file as `config.json.bak`. Fix it, quit the app, and rename it back.
 
 If `history.bin` ever can't be read (for example after a Windows profile restore), it is kept as `history.bin.bak-<time>` in the history folder (the two newest are kept). Rename it back to `history.bin` to try again.
 

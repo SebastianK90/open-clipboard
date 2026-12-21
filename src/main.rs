@@ -661,6 +661,11 @@ pub(crate) mod integration {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn autostart_enabled() -> bool {
+        autostart_path().is_some_and(|p| p.exists())
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn autostart(on: bool) -> Result<(), String> {
         let p = autostart_path().ok_or("no config directory")?;
         if on {
@@ -676,6 +681,14 @@ pub(crate) mod integration {
 
     #[cfg(windows)]
     pub fn sync_kwin_position(_mode: crate::config::WindowPosition, _win_size: (f32, f32), _fallback_screen: Option<(f32, f32)>) {}
+
+    #[cfg(windows)]
+    pub fn autostart_enabled() -> bool {
+        use windows_sys::Win32::System::Registry::*;
+        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (key, name) = (w(r"Software\Microsoft\Windows\CurrentVersion\Run"), w("open-clipboard"));
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0 }
+    }
 
     #[cfg(windows)]
     pub fn autostart(on: bool) -> Result<(), String> {

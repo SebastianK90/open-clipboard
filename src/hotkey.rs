@@ -44,6 +44,11 @@ impl Combo {
         (!c.key.is_empty()).then_some(c)
     }
 
+    /// Whether this may be a global shortcut: without Ctrl, Alt or Win only function keys, as
+    /// "V" or "Shift+V" would take that letter away from every app.
+    pub fn is_global(&self) -> bool {
+        self.ctrl || self.alt || self.sup || self.key.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok())
+    }
 }
 
 impl std::fmt::Display for Combo {
@@ -138,7 +143,29 @@ mod imp {
     static WORKER_TID: OnceLock<u32> = OnceLock::new();
     /// Only populated for shortcuts that RegisterHotKey could not claim (e.g. Explorer's Win+V / Win+.).
     static HOOK_BINDINGS: RwLock<Vec<Vk>> = RwLock::new(Vec::new());
+    /// Key of the last shortcut hit, until it is released.
     static LAST_HOOK_FIRE: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+    /// Records a shortcut key-down; true if it is only the auto-repeat of a held key. Windows
+    /// repeats after at most 1 s, so an older entry means that the key-up was missed.
+    fn is_repeat(last: &mut Option<(u32, Instant)>, vk: u32, now: Instant) -> bool {
+        let repeat = last.is_some_and(|(k, t)| k == vk && now.duration_since(t) < Duration::from_millis(1500));
+        *last = Some((vk, now));
+        repeat
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn held_shortcut_fires_once() {
+        let (mut last, t) = (None, Instant::now());
+        assert!(!is_repeat(&mut last, 0x56, t));
+        // First repeat after 500 ms (Windows default) or 1 s (slowest setting), then quickly.
+        for ms in [500, 1500, 1530] {
+            assert!(is_repeat(&mut last, 0x56, t + Duration::from_millis(ms)), "{ms}");
+        }
+        assert!(!is_repeat(&mut last, 0xBE, t + Duration::from_millis(1540)), "another key");
+        assert!(!is_repeat(&mut last, 0xBE, t + Duration::from_millis(3100)), "key-up was missed");
+    }
 
     fn vk(key: &str) -> Option<u32> {
         let b = key.as_bytes();
@@ -163,6 +190,13 @@ mod imp {
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         unsafe {
+            if code == HC_ACTION as i32 && (wparam == WM_KEYUP as usize || wparam == WM_SYSKEYUP as usize) {
+                let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+                let mut last = LAST_HOOK_FIRE.lock().unwrap_or_else(|e| e.into_inner());
+                if last.is_some_and(|(k, _)| k == kb.vkCode) {
+                    *last = None;
+                }
+            }
             if code == HC_ACTION as i32 && (wparam == WM_KEYDOWN as usize || wparam == WM_SYSKEYDOWN as usize) {
                 let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
                 if kb.flags & LLKHF_INJECTED == 0 {
@@ -176,11 +210,7 @@ mod imp {
                         .find(|b| b.vk == kb.vkCode && b.ctrl == ctrl && b.alt == alt && b.shift == shift && b.win == win)
                         .map(|b| b.panel);
                     if let Some(panel) = hit {
-                        let now = Instant::now();
-                        let mut last = LAST_HOOK_FIRE.lock().unwrap_or_else(|e| e.into_inner());
-                        let repeat = last.is_some_and(|(k, t)| k == kb.vkCode && now.duration_since(t) < Duration::from_millis(250));
-                        *last = Some((kb.vkCode, now));
-                        drop(last);
+                        let repeat = is_repeat(&mut LAST_HOOK_FIRE.lock().unwrap_or_else(|e| e.into_inner()), kb.vkCode, Instant::now());
                         if !repeat {
                             if win {
                                 // A lone Win key-up would open the Start menu; a dummy key cancels that.
@@ -365,6 +395,9 @@ mod tests {
         assert_eq!(Combo::parse("Super+Alt+V").unwrap().to_string(), "Alt+Super+V");
         assert_eq!(Combo::parse("Super+Alt+Period").unwrap().to_string(), "Alt+Super+Period");
         assert!(Combo::parse("Ctrl+").is_none());
+        for (s, ok) in [("V", false), ("Shift+V", false), ("F", false), ("Shift+Insert", false), ("F5", true), ("Alt+V", true), ("Super+Period", true)] {
+            assert_eq!(Combo::parse(s).unwrap().is_global(), ok, "{s}");
+        }
         assert!(Combo::parse("V+B").is_none());
         assert!(Combo::parse("Ctrl+ä").is_none());
     }

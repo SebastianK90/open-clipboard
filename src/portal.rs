@@ -469,12 +469,22 @@ pub fn reinit_remote_desktop() {
     init_remote_desktop(WANT_CLIPBOARD.load(Ordering::Relaxed), RESTORE_EMPTY.load(Ordering::Relaxed));
 }
 
+/// A paste is only sent this soon after the pick; later, another window may have the focus.
+pub const PASTE_DEADLINE: Duration = Duration::from_secs(2);
+
 /// Presses the keysyms in order and releases them in reverse. Uses the session opened by
 /// `init_remote_desktop`; a broken session is reopened once (silently, thanks to the token).
+/// Gives up instead of waiting for an open permission dialog, which holds `RD`.
 pub async fn send_keysyms(keysyms: Vec<i32>) -> Result<(), String> {
     rt().spawn(async move {
-        let mut g = RD.lock().await;
+        let start = Instant::now();
+        let Ok(mut g) = tokio::time::timeout(Duration::from_secs(1), RD.lock()).await else {
+            return Err("waiting for the permission dialog".to_string());
+        };
         for attempt in 0..2 {
+            if start.elapsed() > PASTE_DEADLINE {
+                return Err("permission came too late for this paste".to_string());
+            }
             let Some(rd) = g.as_ref() else {
                 return Err("no RemoteDesktop permission".to_string());
             };
@@ -670,6 +680,13 @@ pub fn configure_shortcuts() {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn paste_does_not_wait_for_an_open_permission_dialog() {
+        let _dialog = super::RD.lock().await;
+        let sent = tokio::time::timeout(super::PASTE_DEADLINE, super::send_keysyms(vec![0x76])).await;
+        assert!(sent.expect("gives up in time").is_err());
+    }
+
     use super::{normalize_trigger_description, parse_mime_types};
     use zbus::{OwnedVariant, Variant};
 
