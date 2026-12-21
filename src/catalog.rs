@@ -70,6 +70,9 @@ pub const SYMBOL_GROUPS: [(&str, &str); 7] = [
     ("Zusätzliche Symbole", "Supplemental symbols"),
     ("Sprachsymbole", "Language symbols"),
 ];
+/// Index of "Geometric symbols" in SYMBOL_GROUPS (arrows that Windows would draw as colour emoji).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const GEOMETRIC_GROUP: usize = 3;
 pub const KAOMOJI_GROUPS: [(&str, &str); 7] = [
     ("Klassische ASCII-Emoticons", "Classic ASCII emoticons"),
     ("Glücklich", "Happy"),
@@ -760,6 +763,7 @@ mod order_tests {
     fn symbol_blocks_match_groups() {
         let blocks: Vec<_> = super::SYMBOLS.split("\n\n").collect();
         assert_eq!(blocks.len(), super::SYMBOL_GROUPS.len());
+        assert_eq!(super::SYMBOL_GROUPS[super::GEOMETRIC_GROUP].1, "Geometric symbols");
         let c = super::build();
         let sym_count = c.entries.iter().filter(|e| e.kind == super::Kind::Symbol).count();
         assert_eq!(sym_count, 1663);
