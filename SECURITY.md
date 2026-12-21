@@ -35,7 +35,7 @@ Because a clipboard manager sees almost everything you copy, `open-clipboard` is
   - GIF preview decoding bounded to **2048×2048 px**, **64 MiB** allocator limit, and **80 frames**.
   - Clipboard text/image capture and decoding bounded on **all platforms** (Wayland, X11, Windows) to **64 MiB** payloads, **8192×8192 px**, and **128 MiB** allocator limit.
   - Disk cache automatically pruned to the **40** most recently used GIF files.
-- **Secret redaction**: API keys are redacted from HTTP error strings before display, and `OC_DEBUG` logging excludes credentials and clipboard/paste payloads.
+- **Secret redaction**: API keys are redacted from HTTP error strings before display, and debug logging (`OC_DEBUG` or `open-clipboard debug on`) never records key presses, typed text, API keys or clipboard/paste payloads. The debug log file (`debug.log` in the data directory) is created with `0600` permissions on Unix.
 
 ### 5. OS & Desktop Integration Hardening
 - **Bounded Wayland clipboard I/O**: Wayland pipe reads are capped at **64 MiB** (`MAX_BYTES`), and concurrent clipboard pipe reader/writer threads are capped at **8** (`MAX_IO_THREADS`) to prevent a misbehaving or malicious application from exhausting threads or memory.

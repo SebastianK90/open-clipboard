@@ -1,0 +1,80 @@
+//! Debug logging: `OC_DEBUG=1` (stderr) or `open-clipboard debug on` (persistent, logs to a file,
+//! which is the only way to see anything from the Windows release build).
+//! Never log clipboard content, typed text or API keys.
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ON: AtomicBool = AtomicBool::new(false);
+
+pub fn on() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// Marker file: its presence turns debug logging on at startup.
+fn marker() -> PathBuf {
+    crate::config::config_dir().join("debug")
+}
+
+pub fn log_path() -> PathBuf {
+    crate::config::data_dir().join("debug.log")
+}
+
+/// Called once at startup.
+pub fn init() {
+    if marker().exists() {
+        apply(true);
+    } else if std::env::var_os("OC_DEBUG").is_some() {
+        ON.store(true, Ordering::Relaxed);
+    }
+}
+
+/// `open-clipboard debug on|off`: persists the choice (takes effect at once in a running instance via IPC).
+pub fn set(enable: bool) -> Result<(), String> {
+    if enable {
+        std::fs::write(marker(), b"").map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(marker()).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| e.to_string())
+    }
+}
+
+/// Turns logging on (into the log file) or off in this process.
+pub fn apply(enable: bool) {
+    if enable && !on() {
+        redirect_stderr();
+        eprintln!("open-clipboard {}: debug log started", env!("CARGO_PKG_VERSION"));
+    }
+    ON.store(enable, Ordering::Relaxed);
+}
+
+fn redirect_stderr() {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let Ok(f) = opts.open(log_path()) else { return };
+    // shortcut: the log only grows while debug is on; it starts fresh above 10 MiB.
+    if f.metadata().is_ok_and(|m| m.len() > 10 << 20) {
+        let _ = f.set_len(0);
+    }
+    #[cfg(unix)]
+    unsafe {
+        use std::os::fd::IntoRawFd;
+        let fd = f.into_raw_fd();
+        libc::dup2(fd, 2);
+        libc::close(fd);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::IntoRawHandle;
+        // Rust looks the handle up on every write, so eprintln! now goes to the file.
+        windows_sys::Win32::System::Console::SetStdHandle(windows_sys::Win32::System::Console::STD_ERROR_HANDLE, f.into_raw_handle() as _);
+    }
+}
+
+/// Windows release builds have no console: show CLI output in the terminal that started us.
+pub fn attach_console() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}

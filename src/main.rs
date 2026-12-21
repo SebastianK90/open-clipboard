@@ -3,6 +3,7 @@
 mod catalog;
 mod clip;
 mod config;
+mod debug;
 mod events;
 mod gifs;
 mod history;
@@ -27,10 +28,14 @@ Usage:
   open-clipboard settings   open the settings
   open-clipboard quit       quit
   open-clipboard autostart on|off
+  open-clipboard debug on|off      write a debug log (path is printed)
 ";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        debug::attach_console();
+    }
     match args.first().map(String::as_str) {
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("-V" | "--version") => return println!("open-clipboard {}", env!("CARGO_PKG_VERSION")),
@@ -39,6 +44,25 @@ fn main() {
             return match integration::autostart(on) {
                 Ok(()) => println!("Autostart {}", if on { "enabled" } else { "disabled" }),
                 Err(e) => eprintln!("Autostart: {e}"),
+            };
+        }
+        Some("debug") => {
+            let on = match args.get(1).map(String::as_str) {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return eprintln!("Usage: open-clipboard debug on|off"),
+            };
+            return match debug::set(on) {
+                Ok(()) => {
+                    // A running instance switches right away; otherwise it applies at the next start.
+                    ipc::send(if on { "debug-on" } else { "debug-off" });
+                    if on {
+                        println!("Debug log enabled: {}", debug::log_path().display());
+                    } else {
+                        println!("Debug log disabled");
+                    }
+                }
+                Err(e) => eprintln!("Debug: {e}"),
             };
         }
         Some(cmd @ ("toggle" | "clipboard" | "emoji" | "settings" | "quit")) => {
@@ -62,6 +86,7 @@ fn main() {
 }
 
 fn run() {
+    debug::init();
     let (cfg, first_run) = config::Config::load();
     i18n::set(&cfg.language);
     gifs::set_rates(&cfg.gif_rates);
@@ -450,7 +475,7 @@ pub(crate) mod integration {
         {
             return none;
         }
-        let debug = std::env::var_os("OC_DEBUG").is_some();
+        let debug = crate::debug::on();
         let fut = async {
             use std::collections::HashMap;
             use zbus::OwnedVariant;

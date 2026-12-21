@@ -83,6 +83,14 @@ fn fetch(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<
 /// Like `fetch`, but keeps the HTTP status (0 = no response) so 429 can trigger a failover.
 fn fetch_status(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Result<Vec<u8>, (u16, String)> {
     let mut r = req.call().map_err(|e| (0, e.to_string()))?;
+    // Redirects are followed, so check where we ended up, not only where we started.
+    #[cfg(not(test))]
+    {
+        use ureq::ResponseExt;
+        if !is_safe_url(&r.get_uri().to_string()) {
+            return Err((0, "redirect to a non-GIF host".into()));
+        }
+    }
     let status = r.status().as_u16();
     let body = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| (0, e.to_string()))?;
     if (200..300).contains(&status) {
@@ -390,7 +398,13 @@ pub async fn anim(url: String) -> Result<Anim, String> {
     blocking(move || decode(&fetch(agent().get(&url))?)).await
 }
 
+const MAX_DECODED: usize = 64 << 20;
+
 fn decode(bytes: &[u8]) -> Result<Anim, String> {
+    decode_max(bytes, MAX_DECODED)
+}
+
+fn decode_max(bytes: &[u8], max_decoded: usize) -> Result<Anim, String> {
     use image::{AnimationDecoder, ImageDecoder, Limits};
     let mut dec = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut limits = Limits::default();
@@ -399,9 +413,14 @@ fn decode(bytes: &[u8]) -> Result<Anim, String> {
     limits.max_alloc = Some(64 << 20);
     dec.set_limits(limits).map_err(|e| e.to_string())?;
     let mut frames = Vec::new();
-    // shortcut: caps long previews at 80 frames to bound memory; previews are short anyway.
+    let mut bytes_total = 0usize;
+    // shortcut: caps long previews at 80 frames / 64 MiB decoded to bound memory; previews are short anyway.
     for f in dec.into_frames().take(80) {
         let f = f.map_err(|e| e.to_string())?;
+        bytes_total += f.buffer().len();
+        if bytes_total > max_decoded && !frames.is_empty() {
+            break;
+        }
         let (n, d) = f.delay().numer_denom_ms();
         let ms = n / d.max(1);
         // Like browsers: tiny delays mean 100 ms.
@@ -605,5 +624,7 @@ mod tests {
         assert_eq!((a.frames.len(), a.total), (2, 400));
         assert_eq!(a.frame(250), &a.frames[1].0);
         assert_eq!(a.frame(450), &a.frames[0].0);
+        // Decoded-size budget: each 4x3 frame is 48 bytes, so 60 bytes keeps only the first.
+        assert_eq!(super::decode_max(&bytes, 60).unwrap().frames.len(), 1);
     }
 }

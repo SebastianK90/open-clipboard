@@ -691,10 +691,22 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
-        if std::env::var_os("OC_DEBUG").is_some()
+        // Never log typed text (key presses, search, API key fields) or clipboard content.
+        if crate::debug::on()
             && !matches!(
                 msg,
-                Message::Thumb(..) | Message::GifKey(..) | Message::GifKeyInput(..) | Message::App(AppEvent::Clipboard(..)) | Message::Pasted(..) | Message::SettingsPaste(..)
+                Message::Thumb(..)
+                    | Message::GifKey(..)
+                    | Message::GifKeyInput(..)
+                    | Message::App(AppEvent::Clipboard(..))
+                    | Message::Pasted(..)
+                    | Message::SettingsPaste(..)
+                    | Message::Key(..)
+                    | Message::Insert(..)
+                    | Message::Query(..)
+                    | Message::RateInput(..)
+                    | Message::GifAnim(..)
+                    | Message::Tick
             )
         {
             eprintln!("[ui] {msg:?}");
