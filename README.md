@@ -196,6 +196,21 @@ open-clipboard debug on|off    Write a debug log (also applies to a running inst
 | GIF cache | `~/.cache/open-clipboard/gifs/` | `%LOCALAPPDATA%\open-clipboard\gifs\` |
 | Debug log | `~/.local/share/open-clipboard/debug.log` | `%APPDATA%\open-clipboard\debug.log` |
 
+### Debug log
+
+If something doesn't work, turn on the debug log and reproduce the problem:
+
+```text
+open-clipboard debug on     # takes effect immediately, also in a running instance
+open-clipboard debug off
+```
+
+> [!IMPORTANT]
+> **Linux:** the log is **not** in the config folder. `~/.config/open-clipboard/debug` is only an empty switch file; the log is `~/.local/share/open-clipboard/debug.log`.
+> **Windows:** both sit in `%APPDATA%\open-clipboard\`; the log is `debug.log` (the empty `debug` file is the switch).
+
+Each line carries the milliseconds since start. The log never contains clipboard content, typed text (search, API keys) or key presses; it restarts when it grows past 10 MiB. Setting `OC_DEBUG=1` instead logs to the terminal (stderr) for one run.
+
 ---
 
 ## Security

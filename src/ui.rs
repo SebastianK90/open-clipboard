@@ -145,6 +145,8 @@ pub struct App {
     /// Offsets (list, category bar) still to be restored in a freshly opened window. Until the
     /// scrollable reports them, its reports (0 from the first frame) are not stored.
     list_restore: Option<f32>,
+    /// Current scroll offset of the picker list; rows far outside the view are drawn as blank space.
+    list_y: f32,
     cat_restore: Option<f32>,
     /// System light/dark mode and accent colour, read again on every opening.
     look: crate::system::Look,
@@ -179,6 +181,26 @@ fn recent_path() -> std::path::PathBuf {
 
 fn recent_gifs_path() -> std::path::PathBuf {
     crate::config::data_dir().join("recent_gifs.json")
+}
+
+/// Never log typed text (key presses, Shift state, search, API key fields) or clipboard content.
+/// Insert is fine: it only carries entries of the built-in emoji/kaomoji/symbol catalog.
+fn loggable(msg: &Message) -> bool {
+    !matches!(
+        msg,
+        Message::Thumb(..)
+            | Message::GifKey(..)
+            | Message::GifKeyInput(..)
+            | Message::App(AppEvent::Clipboard(..))
+            | Message::Pasted(..)
+            | Message::SettingsPaste(..)
+            | Message::Key(..)
+            | Message::Modifiers(..)
+            | Message::Query(..)
+            | Message::RateInput(..)
+            | Message::GifAnim(..)
+            | Message::Tick
+    )
 }
 
 pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
@@ -222,6 +244,7 @@ pub fn boot(cfg: Config, first_run: bool) -> (App, Task<Message>) {
         menu: None,
         cat_scroll: (0.0, 0.0),
         list_restore: None,
+        list_y: 0.0,
         cat_restore: None,
         look: crate::system::look(),
     };
@@ -338,6 +361,15 @@ fn sections(app: &App) -> Vec<(&'static str, Kind, Vec<&'static Entry>)> {
 
 fn entries(app: &App) -> Vec<&'static Entry> {
     sections(app).into_iter().flat_map(|s| s.2).collect()
+}
+
+/// Height of one picker tile (and so of one grid row).
+fn tile_height(kind: Kind) -> f32 {
+    match kind {
+        Kind::Emoji => 52.0,
+        Kind::Kaomoji => 32.0,
+        Kind::Symbol => 44.0,
+    }
 }
 
 fn cols(kind: Kind, width: f32) -> usize {
@@ -492,6 +524,7 @@ impl App {
     /// Remembers the picker tab and category shown now, scrolled to the top.
     fn note_picker_tab(&mut self, cat_scroll: f32) {
         self.list_restore = None;
+        self.list_y = 0.0;
         self.cat_restore = None;
         if let (Some(name), true) = (picker_name(self.tab), self.query.is_empty()) {
             self.cfg.picker_pos = crate::config::PickerPos { tab: name.into(), group: self.group, scroll: 0.0, cat_scroll };
@@ -582,6 +615,9 @@ impl App {
         // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
         close.chain(Task::future(async move {
             let pasted = paste::paste(keys, delay).await;
+            if crate::debug::on() {
+                eprintln!("[paste] {}ms keystroke sent: {pasted}", crate::debug::ms());
+            }
             // If paste failed the text stays on the clipboard for a manual Ctrl+V.
             if let (true, Some(prev)) = (pasted, previous) {
                 tokio::spawn(async move {
@@ -691,25 +727,8 @@ impl App {
     }
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
-        // Never log typed text (key presses, search, API key fields) or clipboard content.
-        if crate::debug::on()
-            && !matches!(
-                msg,
-                Message::Thumb(..)
-                    | Message::GifKey(..)
-                    | Message::GifKeyInput(..)
-                    | Message::App(AppEvent::Clipboard(..))
-                    | Message::Pasted(..)
-                    | Message::SettingsPaste(..)
-                    | Message::Key(..)
-                    | Message::Insert(..)
-                    | Message::Query(..)
-                    | Message::RateInput(..)
-                    | Message::GifAnim(..)
-                    | Message::Tick
-            )
-        {
-            eprintln!("[ui] {msg:?}");
+        if crate::debug::on() && loggable(&msg) {
+            eprintln!("[ui] {}ms {msg:?}", crate::debug::ms());
         }
         match msg {
             Message::App(AppEvent::Toggle(panel)) => {
@@ -1133,6 +1152,7 @@ impl App {
                 Task::none()
             }
             Message::ListScrolled(y, max) => {
+                self.list_y = y;
                 if let Some(target) = self.list_restore {
                     if (y - target.min(max)).abs() > 1.0 {
                         return operation::scroll_to(LIST, scrollable::AbsoluteOffset { x: None, y: Some(target) });
@@ -1545,8 +1565,13 @@ impl App {
             return centered(t("Das Emoji-Panel ist ausgeschaltet (Tray → Einstellungen).", "The emoji panel is turned off (tray → Settings)."));
         }
         let tone = self.cfg.skin_tone;
-        let mut grid = column![].spacing(6);
+        const GAP: f32 = 6.0;
+        // Approximate section header height; MARGIN absorbs the error.
+        const HEAD_H: f32 = 32.0;
+        const MARGIN: f32 = 400.0;
+        let mut grid = column![].spacing(GAP);
         let mut index = 0;
+        let mut y = 0.0;
         let secs = sections(self);
         if secs.iter().all(|s| s.2.is_empty()) {
             grid = grid.push(text(t("Keine Treffer.", "No results.")).size(13));
@@ -1565,8 +1590,18 @@ impl App {
                 head = head.push(self.tone_button());
             }
             grid = grid.push(container(head).padding([6, 0]));
+            y += HEAD_H + GAP;
             let n = cols(kind, self.cfg.width);
+            let row_h = tile_height(kind);
             for chunk in list.chunks(n) {
+                // Only rows near the visible part get real tiles: shaping all ~500 kaomoji made opening the tab hang.
+                if y + row_h < self.list_y - MARGIN || y > self.list_y + self.cfg.height + MARGIN {
+                    grid = grid.push(iced::widget::space::horizontal().height(Length::Fixed(row_h)));
+                    index += chunk.len();
+                    y += row_h + GAP;
+                    continue;
+                }
+                y += row_h + GAP;
                 let mut r = row![].spacing(6);
                 for e in chunk {
                     r = r.push(self.cell(e, tone, index == self.selected));
@@ -1684,13 +1719,13 @@ impl App {
         let (label, height, tile): (Element<'_, Message>, f32, bool) = match e.kind {
             #[cfg(windows)]
             Kind::Emoji => match flag_handle(s) {
-                Some(h) => (image(h).width(Length::Fixed(28.0)).height(Length::Fixed(28.0)).into(), 52.0, false),
-                None => (emoji_text(s).size(28).into(), 52.0, false),
+                Some(h) => (image(h).width(Length::Fixed(28.0)).height(Length::Fixed(28.0)).into(), tile_height(Kind::Emoji), false),
+                None => (emoji_text(s).size(28).into(), tile_height(Kind::Emoji), false),
             },
             #[cfg(not(windows))]
-            Kind::Emoji => (emoji_text(s).size(28).into(), 52.0, false),
-            Kind::Kaomoji => (kaomoji_text(s), 32.0, true),
-            Kind::Symbol => (text(s).size(17).into(), 44.0, true),
+            Kind::Emoji => (emoji_text(s).size(28).into(), tile_height(Kind::Emoji), false),
+            Kind::Kaomoji => (kaomoji_text(s), tile_height(Kind::Kaomoji), true),
+            Kind::Symbol => (text(s).size(17).into(), tile_height(Kind::Symbol), true),
         };
         let b = button(container(label).center(Length::Fill))
             .width(Length::Fill)
@@ -1939,6 +1974,24 @@ fn flag_handle(s: &str) -> Option<image::Handle> {
 
 #[cfg(test)]
 mod flag_tests {
+    #[test]
+    fn debug_log_skips_typed_text() {
+        use super::{Message, loggable};
+        use iced::keyboard::{Key, Modifiers};
+        for m in [
+            Message::GifKeyInput("secret".into()),
+            Message::Key(Key::Character("s".into()), Modifiers::default(), true),
+            Message::Modifiers(Modifiers::SHIFT),
+            Message::Query("secret".into()),
+            Message::Pasted(Some("secret".into())),
+            Message::SettingsPaste(0, "secret".into()),
+            Message::RateInput(true, "1".into()),
+        ] {
+            assert!(!loggable(&m), "{m:?}");
+        }
+        assert!(loggable(&Message::GifKeySave));
+    }
+
     #[test]
     fn flag_atlas_contains_country_and_zwj_flags() {
         assert!(super::flag_handle("🇩🇪").is_some());

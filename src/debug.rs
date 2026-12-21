@@ -6,6 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
 
+/// Milliseconds since startup, to time steps in the log.
+pub fn ms() -> u128 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis()
+}
+
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -21,6 +27,7 @@ pub fn log_path() -> PathBuf {
 
 /// Called once at startup.
 pub fn init() {
+    ms();
     if marker().exists() {
         apply(true);
     } else if std::env::var_os("OC_DEBUG").is_some() {
