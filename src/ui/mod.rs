@@ -1,6 +1,6 @@
 //! The popup: clipboard history ⇄ emoji / kaomoji / symbols, plus settings.
 use crate::secrets::{self, GIF_PROVIDERS};
-use crate::catalog::{self, EMOJI_GROUPS, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
+use crate::catalog::{self, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
 use crate::clip;
 use crate::gifs::{self, Anim, Gif};
 use crate::config::{Config, WindowPosition};
@@ -15,6 +15,13 @@ use iced::window::{self, Direction};
 use iced::{Alignment, Background, Border, Color, Element, Event, Length, Size, Subscription, Task, Theme};
 use std::collections::HashMap;
 
+mod picker;
+mod richtext;
+mod widgets;
+use picker::*;
+use richtext::*;
+use widgets::*;
+
 const SEARCH: Id = Id::new("search");
 const GIF_KEY_INPUT: Id = Id::new("gif_key");
 const RATE_MAX_INPUT: Id = Id::new("rate_max");
@@ -24,7 +31,6 @@ const LIST: Id = Id::new("list");
 static RESTORE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
-const MAX_RESULTS: usize = 400;
 
 const SKIN_TONES: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
@@ -297,130 +303,22 @@ fn thumb_task(id: u64, c: &Content) -> Option<Task<Message>> {
     .and_then(Task::done))
 }
 
-/// "Recently used" pseudo-group.
-const RECENT: usize = usize::MAX;
-
 /// Width of one action ("paste as text", "delete") beside a slid clipboard entry.
 const ACTION_W: f32 = 76.0;
 
-fn recent_entries(app: &App) -> Vec<&'static Entry> {
-    let cat = catalog::get();
-    app.recent
-        .iter()
-        .filter_map(|r| cat.entries.iter().find(|e| e.text == r || e.emoji.and_then(|em| em.skin_tones()).is_some_and(|mut t| t.any(|x| x.as_str() == r))))
-        .collect()
-}
-
-fn kind_of(tab: Tab) -> Kind {
-    match tab {
-        Tab::Kaomoji => Kind::Kaomoji,
-        Tab::Symbols => Kind::Symbol,
-        _ => Kind::Emoji,
-    }
-}
-
-/// Picker tabs whose position is remembered (GIFs load asynchronously, so they are left out).
-const PICKER_TABS: [(Tab, &str); 4] = [(Tab::Home, "home"), (Tab::Emoji, "emoji"), (Tab::Kaomoji, "kaomoji"), (Tab::Symbols, "symbols")];
-
-fn picker_name(tab: Tab) -> Option<&'static str> {
-    PICKER_TABS.iter().find(|p| p.0 == tab).map(|p| p.1)
-}
-
-fn group_count(kind: Kind) -> usize {
-    match kind {
-        Kind::Emoji => EMOJI_GROUPS.len(),
-        Kind::Kaomoji => KAOMOJI_GROUPS.len(),
-        Kind::Symbol => SYMBOL_GROUPS.len(),
-    }
-}
-
-fn group_name(kind: Kind, g: usize) -> &'static str {
-    match kind {
-        Kind::Emoji => t(EMOJI_GROUPS[g].0, EMOJI_GROUPS[g].1),
-        Kind::Kaomoji => t(KAOMOJI_GROUPS[g].0, KAOMOJI_GROUPS[g].1),
-        Kind::Symbol => t(SYMBOL_GROUPS[g].0, SYMBOL_GROUPS[g].1),
-    }
-}
-
-/// What the picker tabs show, as titled sections, in display order (also the keyboard order).
-fn sections(app: &App) -> Vec<(&'static str, Kind, Vec<&'static Entry>)> {
-    let cat = catalog::get();
-    let words: Vec<String> = app.query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-    let all = |k: Kind| cat.entries.iter().filter(move |e| e.kind == k);
-    let recent = |k: Kind| recent_entries(app).into_iter().filter(|e| e.kind == k).collect::<Vec<_>>();
-    if !words.is_empty() {
-        let hits = |k: Kind| all(k).filter(|e| e.matches(&words)).take(MAX_RESULTS).collect::<Vec<_>>();
-        return match app.tab {
-            Tab::Emoji => vec![(t("Suchergebnisse", "Search results"), Kind::Emoji, hits(Kind::Emoji))],
-            _ => [("Emoji", Kind::Emoji), ("Kaomoji", Kind::Kaomoji), (t("Symbole", "Symbols"), Kind::Symbol)]
-                .into_iter()
-                .map(|(t, k)| (t, k, hits(k)))
-                .filter(|s| !s.2.is_empty())
-                .collect(),
-        };
-    }
-    if app.tab == Tab::Home {
-        let mut out = Vec::new();
-        for (title, k, n) in [("Emoji", Kind::Emoji, 12), ("Kaomoji", Kind::Kaomoji, 6), (t("Symbole", "Symbols"), Kind::Symbol, 12)] {
-            let mut v = recent(k);
-            let rest: Vec<_> = all(k).filter(|e| !v.iter().any(|r| r.text == e.text)).take(n).collect();
-            v.extend(rest);
-            v.truncate(n);
-            out.push((title, k, v));
-        }
-        return out;
-    }
-    let kind = kind_of(app.tab);
-    if app.group != RECENT {
-        return vec![(group_name(kind, app.group), kind, all(kind).filter(|e| e.group == app.group).collect())];
-    }
-    let mut out = Vec::new();
-    let r = recent(kind);
-    if !r.is_empty() {
-        out.push((t("Zuletzt verwendet", "Recently used"), kind, r));
-    }
-    let groups = match kind {
-        Kind::Emoji | Kind::Symbol => 1, // like Windows: recents + first category; the category bar reaches the rest
-        Kind::Kaomoji => KAOMOJI_GROUPS.len(),
-    };
-    for g in 0..groups {
-        out.push((group_name(kind, g), kind, all(kind).filter(|e| e.group == g).collect()));
-    }
-    out
-}
-
-fn entries(app: &App) -> Vec<&'static Entry> {
-    sections(app).into_iter().flat_map(|s| s.2).collect()
-}
-
-/// Height of one picker tile (and so of one grid row).
-fn tile_height(kind: Kind) -> f32 {
-    match kind {
-        Kind::Emoji => 52.0,
-        Kind::Kaomoji => 32.0,
-        Kind::Symbol => 44.0,
-    }
-}
-
-fn cols(kind: Kind, width: f32) -> usize {
-    let tile = match kind {
-        Kind::Emoji => 56.0,
-        Kind::Kaomoji => 116.0,
-        Kind::Symbol => 56.0,
-    };
-    (((width - 36.0) / tile) as usize).max(3)
-}
-
-fn history_view_items(app: &App) -> Vec<&history::Item> {
-    let q = app.query.to_lowercase();
-    app.history
-        .items
-        .iter()
-        .filter(|i| q.is_empty() || matches!(&i.content, Content::Text { text, .. } if text.to_lowercase().contains(&q)))
-        .collect()
-}
-
 impl App {
+    fn sections(&self) -> Vec<Section> {
+        sections(self.tab, self.group, &self.query, &self.recent)
+    }
+
+    fn entries(&self) -> Vec<&'static Entry> {
+        entries(self.tab, self.group, &self.query, &self.recent)
+    }
+
+    fn history_view(&self) -> Vec<&history::Item> {
+        history_view_items(&self.history.items, &self.query)
+    }
+
     fn reset_rate_inputs(&mut self) {
         let r = gifs::rate(&self.cfg.gif_rates, GIF_PROVIDERS[self.gif_index()].0);
         self.rate_inputs = (r.max.to_string(), r.window_min.to_string());
@@ -724,10 +622,10 @@ impl App {
 
     fn move_selection(&mut self, delta: isize) -> Task<Message> {
         let len = match self.tab {
-            Tab::Clipboard => history_view_items(self).len(),
+            Tab::Clipboard => self.history_view().len(),
             Tab::Settings | Tab::Welcome => return Task::none(),
             Tab::Gif => self.gif_list.len(),
-            _ => entries(self).len(),
+            _ => self.entries().len(),
         };
         if len == 0 {
             return Task::none();
@@ -745,14 +643,14 @@ impl App {
     fn activate(&mut self, shift: bool) -> Task<Message> {
         match self.tab {
             Tab::Clipboard => {
-                let id = history_view_items(self).get(self.selected).map(|i| i.id);
+                let id = self.history_view().get(self.selected).map(|i| i.id);
                 id.map_or(Task::none(), |id| self.pick(id, shift))
             }
             Tab::Settings | Tab::Welcome => Task::none(),
             Tab::Gif => self.update(Message::GifPick(self.selected)),
             _ => {
                 let tone = self.cfg.skin_tone;
-                match entries(self).get(self.selected).map(|e| e.with_tone(tone)) {
+                match self.entries().get(self.selected).map(|e| e.with_tone(tone)) {
                     Some(s) => self.insert(s, shift),
                     None => self.insert_pending(),
                 }
@@ -1262,7 +1160,7 @@ impl App {
             Key::Named(Named::ArrowLeft) if self.tab != Tab::Clipboard && self.query.is_empty() => self.move_selection(-1),
             Key::Named(Named::Enter) => self.activate(mods.shift()),
             Key::Named(Named::Delete) if self.tab == Tab::Clipboard && self.query.is_empty() => {
-                let id = history_view_items(self).get(self.selected).map(|i| i.id);
+                let id = self.history_view().get(self.selected).map(|i| i.id);
                 if let Some(id) = id {
                     return self.update(Message::Delete(id));
                 }
@@ -1283,7 +1181,7 @@ impl App {
                 operation::focus(SEARCH).chain(operation::move_cursor_to_end(SEARCH))
             }
             Key::Character(c) if mods.control() && c.as_str().eq_ignore_ascii_case("p") && self.tab == Tab::Clipboard => {
-                let id = history_view_items(self).get(self.selected).map(|i| i.id);
+                let id = self.history_view().get(self.selected).map(|i| i.id);
                 id.map_or(Task::none(), |id| self.update(Message::Pin(id)))
             }
             _ => Task::none(),
@@ -1502,7 +1400,7 @@ impl App {
         if !self.cfg.clipboard_enabled {
             return centered(t("Der Zwischenablage-Verlauf ist ausgeschaltet (Tray → Einstellungen).", "Clipboard history is turned off (tray → Settings)."));
         }
-        let items = history_view_items(self);
+        let items = self.history_view();
         let dark = self.look.dark;
         let head = row![
             text(t("Zwischenablage", "Clipboard")).size(14.5),
@@ -1606,13 +1504,12 @@ impl App {
         }
         let tone = self.cfg.skin_tone;
         const GAP: f32 = 6.0;
-        // Approximate section header height; MARGIN absorbs the error.
+        // Approximate section header height; row_visible's margin absorbs the error.
         const HEAD_H: f32 = 32.0;
-        const MARGIN: f32 = 400.0;
         let mut grid = column![].spacing(GAP);
         let mut index = 0;
         let mut y = 0.0;
-        let secs = sections(self);
+        let secs = self.sections();
         if secs.iter().all(|s| s.2.is_empty()) {
             grid = grid.push(text(t("Keine Treffer.", "No results.")).size(13));
         }
@@ -1635,7 +1532,7 @@ impl App {
             let row_h = tile_height(kind);
             for chunk in list.chunks(n) {
                 // Only rows near the visible part get real tiles: shaping all ~500 kaomoji made opening the tab hang.
-                if y + row_h < self.list_y - MARGIN || y > self.list_y + self.cfg.height + MARGIN {
+                if !row_visible(y, row_h, self.list_y, self.cfg.height) {
                     grid = grid.push(iced::widget::space::horizontal().height(Length::Fixed(row_h)));
                     index += chunk.len();
                     y += row_h + GAP;
@@ -1967,53 +1864,23 @@ fn key_name(key: &Key) -> Option<String> {
     })
 }
 
-/// Text in the system's colour emoji font (when one was found).
-fn emoji_text<'a>(s: &'a str) -> iced::widget::Text<'a> {
-    match catalog::get().emoji_font {
-        Some(f) => text(s).font(iced::Font::with_name(f)),
-        None => text(s),
-    }
-}
-
-/// Windows' Segoe UI Emoji omits country flag graphics and renders two-letter codes instead.
-/// Slice each flag from a compact 36×36 Noto Color Emoji sprite sheet once on demand.
-#[cfg(any(windows, test))]
-fn flag_handle(s: &str) -> Option<image::Handle> {
-    use std::sync::OnceLock;
-    static MAP: OnceLock<HashMap<&'static str, image::Handle>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        const PNG: &[u8] = include_bytes!("icons/flags.png");
-        const LIST: &str = include_str!("icons/flags.txt");
-        const W: u32 = 36;
-        const H: u32 = 36;
-        const COLS: u32 = 16;
-        let Ok(sheet) = ::image::load_from_memory(PNG) else { return HashMap::new() };
-        let rgba = sheet.into_rgba8();
-        let sw = rgba.width();
-        let raw = rgba.as_raw();
-        let mut map = HashMap::new();
-        for (i, flag) in LIST.lines().enumerate() {
-            let (col, row) = ((i as u32) % COLS, (i as u32) / COLS);
-            let mut tile = Vec::with_capacity((W * H * 4) as usize);
-            for y in 0..H {
-                let start = (((row * H + y) * sw + col * W) * 4) as usize;
-                let end = start + (W * 4) as usize;
-                if end <= raw.len() {
-                    tile.extend_from_slice(&raw[start..end]);
-                }
-            }
-            if tile.len() == (W * H * 4) as usize {
-                map.insert(flag, image::Handle::from_rgba(W, H, tile));
-            }
-        }
-        map
-    })
-    .get(s)
-    .cloned()
-}
-
 #[cfg(test)]
-mod flag_tests {
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_log_skips_content() {
+        let gif: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GIF89a"[..]);
+        assert!(!loggable(&Message::GifReady(Ok((std::path::PathBuf::from("/tmp/a.gif"), gif)))));
+        assert!(!loggable(&Message::Insert("🙂", false)));
+        assert!(!loggable(&Message::Query("secret".into())));
+        assert!(!loggable(&Message::GifKeyInput("key".into())));
+        assert!(!loggable(&Message::App(AppEvent::Clipboard(Content::Text { text: "x".into(), html: None }))));
+        assert!(loggable(&Message::App(AppEvent::ClipboardHidden)));
+        assert!(loggable(&Message::Close));
+        assert!(loggable(&Message::Pick(1, false)));
+    }
+
     #[test]
     fn debug_log_skips_typed_text() {
         use super::{Message, loggable};
@@ -2030,534 +1897,5 @@ mod flag_tests {
             assert!(!loggable(&m), "{m:?}");
         }
         assert!(loggable(&Message::GifKeySave));
-    }
-
-    #[test]
-    fn flag_atlas_contains_country_and_zwj_flags() {
-        assert!(super::flag_handle("🇩🇪").is_some());
-        assert!(super::flag_handle("🇺🇸").is_some());
-        assert!(super::flag_handle("🏳️‍🌈").is_some());
-        assert!(super::flag_handle("🏴󠁧󠁢󠁥󠁮󠁧󠁿").is_some());
-        assert!(super::flag_handle("😀").is_none());
-    }
-}
-
-fn is_emoji_codepoint(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x231A..=0x231B
-            | 0x23E9..=0x23F3
-            | 0x23F8..=0x23FA
-            | 0x2600..=0x27BF
-            | 0x2934..=0x2935
-            | 0x2B05..=0x2B07
-            | 0x2B1B..=0x2B1C
-            | 0x2B50
-            | 0x2B55
-            | 0x3030
-            | 0x303D
-            | 0x3297
-            | 0x3299
-            | 0x1F000..=0x1FAFF
-            | 0xFE0F
-            | 0x200D
-            | 0x20E3
-            | 0xE0020..=0xE007F
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SpanFont {
-    Default,
-    Emoji,
-    Latin,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EmojiSplit {
-    /// Do not split emoji runs.
-    None,
-    /// Only explicit colour emojis (U+1F000..=U+1FAFF or variation selector U+FE0F) — keeps
-    /// monochrome kaomoji symbols like `✿`, `☆`, `★`, `♡` in the normal text font.
-    Strict,
-    /// All emoji codepoints plus keycap sequences (used for clipboard text previews).
-    All,
-}
-
-fn has_strict_emoji(s: &str) -> bool {
-    s.chars().any(|c| matches!(c as u32, 0x1F000..=0x1FAFF | 0xFE0F))
-}
-
-fn split_text_runs(s: &str, emoji_mode: EmojiSplit, split_latin_ascii: bool) -> Vec<(String, SpanFont)> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut runs: Vec<(String, SpanFont)> = Vec::new();
-    for (i, &ch) in chars.iter().enumerate() {
-        let is_em = match emoji_mode {
-            EmojiSplit::None => false,
-            EmojiSplit::Strict => {
-                matches!(ch as u32, 0x1F000..=0x1FAFF | 0xFE0F)
-                    || (is_emoji_codepoint(ch) && chars.get(i + 1) == Some(&'\u{FE0F}'))
-            }
-            EmojiSplit::All => {
-                let keycap_base = matches!(ch, '0'..='9' | '#' | '*')
-                    && matches!(chars.get(i + 1), Some('\u{FE0F}' | '\u{20E3}'));
-                is_emoji_codepoint(ch) || keycap_base
-            }
-        };
-        let kind = if is_em {
-            SpanFont::Emoji
-        } else if split_latin_ascii && ch.is_ascii() {
-            SpanFont::Latin
-        } else {
-            SpanFont::Default
-        };
-        if let Some((buf, prev)) = runs.last_mut()
-            && *prev == kind
-        {
-            buf.push(ch);
-            continue;
-        }
-        runs.push((ch.to_string(), kind));
-    }
-    runs
-}
-
-fn spans_from_runs(runs: Vec<(String, SpanFont)>, emoji_font: Option<&'static str>) -> Vec<iced::widget::text::Span<'static, (), iced::Font>> {
-    let em_font = emoji_font.map(iced::Font::with_name);
-    let latin_font = iced::Font::with_name("Segoe UI");
-    runs.into_iter()
-        .map(|(s, kind)| match kind {
-            SpanFont::Emoji => match em_font {
-                Some(f) => iced::widget::span(s).font(f),
-                None => iced::widget::span(s),
-            },
-            SpanFont::Latin => iced::widget::span(s).font(latin_font),
-            SpanFont::Default => iced::widget::span(s),
-        })
-        .collect()
-}
-
-/// Renders a kaomoji tile. Uses `emoji_font` for embedded colour emojis (e.g. `❤️`, `✍️`, `👉`, `👈`)
-/// and on Windows isolates ASCII onto Segoe UI (preventing `\` -> `¥`). Uses separate `text` widgets
-/// in a `row` rather than `rich_text` so colour emoji spans cannot disturb shaping of adjacent
-/// halfwidth katakana marks (like `ﾟ` in `(👉ﾟヮﾟ)👉`).
-fn kaomoji_text(s: &'static str) -> Element<'static, Message> {
-    let emoji_font = catalog::get().emoji_font.filter(|_| has_strict_emoji(s));
-    let fix_win_ascii = cfg!(windows) && !s.is_ascii() && s.bytes().any(|b| b.is_ascii());
-    if emoji_font.is_none() && !fix_win_ascii {
-        return text(s).size(13).into();
-    }
-    let mode = if emoji_font.is_some() { EmojiSplit::Strict } else { EmojiSplit::None };
-    let runs = split_text_runs(s, mode, fix_win_ascii);
-    if emoji_font.is_some() {
-        let em_font = emoji_font.map(iced::Font::with_name);
-        let latin_font = iced::Font::with_name("Segoe UI");
-        let parts: Vec<Element<'static, Message>> = runs
-            .into_iter()
-            .map(|(seg, kind)| {
-                let t = text(seg).size(13);
-                match kind {
-                    SpanFont::Emoji => match em_font {
-                        Some(f) => t.font(f).into(),
-                        None => t.into(),
-                    },
-                    SpanFont::Latin => t.font(latin_font).into(),
-                    SpanFont::Default => t.into(),
-                }
-            })
-            .collect();
-        return row(parts).align_y(Alignment::Center).into();
-    }
-    let spans = spans_from_runs(runs, None);
-    iced::widget::rich_text(spans).size(13).into()
-}
-
-/// Renders a clipboard text preview using the colour emoji font for emoji runs (so monochrome
-/// fallback fonts do not override older Unicode emojis on Linux) and isolating ASCII on Windows
-/// when `\` appears alongside non-ASCII text (preventing Japanese fallback fonts from drawing `¥`).
-fn preview_rich(t: &str) -> Element<'static, Message> {
-    let preview = preview_text(t);
-    let emoji_font = catalog::get().emoji_font.filter(|_| preview.chars().any(is_emoji_codepoint));
-    let fix_win_backslash = cfg!(windows) && preview.contains('\\') && !preview.is_ascii();
-    if emoji_font.is_none() && !fix_win_backslash {
-        return text(preview).size(13).line_height(1.5).into();
-    }
-    let mode = if emoji_font.is_some() { EmojiSplit::All } else { EmojiSplit::None };
-    let spans = spans_from_runs(split_text_runs(&preview, mode, fix_win_backslash), emoji_font);
-    iced::widget::rich_text(spans).size(13).line_height(1.5).into()
-}
-
-#[cfg(test)]
-mod text_run_tests {
-    use super::{EmojiSplit, SpanFont, has_strict_emoji, split_text_runs};
-
-    #[test]
-    fn isolates_ascii_in_shrug_kaomoji() {
-        let runs = split_text_runs("¯\\_(ツ)_/¯", EmojiSplit::None, true);
-        assert_eq!(
-            runs,
-            vec![
-                ("¯".into(), SpanFont::Default),
-                ("\\_(".into(), SpanFont::Latin),
-                ("ツ".into(), SpanFont::Default),
-                (")_/".into(), SpanFont::Latin),
-                ("¯".into(), SpanFont::Default),
-            ]
-        );
-    }
-
-    #[test]
-    fn renders_color_hearts_in_kaomoji_without_touching_monochrome_symbols() {
-        assert!(has_strict_emoji("(❤️´艸｀❤️)"));
-        assert!(!has_strict_emoji("(✿◠‿◠)"));
-        let runs = split_text_runs("(❤️´艸｀❤️)", EmojiSplit::Strict, false);
-        assert_eq!(
-            runs,
-            vec![
-                ("(".into(), SpanFont::Default),
-                ("❤️".into(), SpanFont::Emoji),
-                ("´艸｀".into(), SpanFont::Default),
-                ("❤️".into(), SpanFont::Emoji),
-                (")".into(), SpanFont::Default),
-            ]
-        );
-    }
-
-    #[test]
-    fn preserves_keycap_and_regular_emojis_alongside_kaomoji() {
-        let runs = split_text_runs("1\u{FE0F}\u{20E3} ¯\\_(ツ)_/¯ 😀", EmojiSplit::All, true);
-        assert_eq!(
-            runs,
-            vec![
-                ("1\u{FE0F}\u{20E3}".into(), SpanFont::Emoji),
-                (" ".into(), SpanFont::Latin),
-                ("¯".into(), SpanFont::Default),
-                ("\\_(".into(), SpanFont::Latin),
-                ("ツ".into(), SpanFont::Default),
-                (")_/".into(), SpanFont::Latin),
-                ("¯".into(), SpanFont::Default),
-                (" ".into(), SpanFont::Latin),
-                ("😀".into(), SpanFont::Emoji),
-            ]
-        );
-    }
-}
-
-fn preview_text(t: &str) -> String {
-    let mut out = String::new();
-    for (i, line) in t.lines().filter(|l| !l.trim().is_empty()).take(4).enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let line = line.trim_end();
-        if line.chars().count() > 90 {
-            out.extend(line.chars().take(90));
-            out.push('…');
-        } else {
-            out.push_str(line);
-        }
-    }
-    out
-}
-
-fn centered(msg: &str) -> Element<'_, Message> {
-    container(text(msg).size(13).center()).center(Length::Fill).into()
-}
-
-/// Thin overlay-style scrollbar like Windows 11.
-fn thin() -> scrollable::Direction {
-    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(3))
-}
-
-const ICON_CLOSE: Ico = Ico(include_bytes!("icons/close.svg"), '\u{E8BB}');
-const ICON_MORE: Ico = Ico(include_bytes!("icons/more.svg"), '\u{E712}');
-const ICON_PIN: Ico = Ico(include_bytes!("icons/pin.svg"), '\u{E718}');
-const ICON_PIN_FILLED: Ico = Ico(include_bytes!("icons/pin_filled.svg"), '\u{E840}');
-const ICON_TRASH: Ico = Ico(include_bytes!("icons/trash.svg"), '\u{E74D}');
-const ICON_PASTE_TEXT: Ico = Ico(include_bytes!("icons/paste_text.svg"), '\u{E77F}');
-const ICON_BACK: Ico = Ico(include_bytes!("icons/back.svg"), '\u{E72B}');
-const ICON_CLOCK: Ico = Ico(include_bytes!("icons/clock.svg"), '\u{ED5A}');
-const ICON_HOME: Ico = Ico(include_bytes!("icons/home.svg"), '\u{F6B8}');
-const ICON_SMILEY: Ico = Ico(include_bytes!("icons/smiley.svg"), '\u{E76E}');
-const ICON_SYMBOLS: Ico = Ico(include_bytes!("icons/symbols.svg"), '\u{F6BA}');
-const ICON_CLIPBOARD: Ico = Ico(include_bytes!("icons/clipboard.svg"), '\u{F0E3}');
-const ICON_SETTINGS: Ico = Ico(include_bytes!("icons/settings.svg"), '\u{E713}');
-const ICON_SEARCH: Ico = Ico(include_bytes!("icons/search.svg"), '\u{E721}');
-/// Glyphs of the Win+. panel's own icon font (see sip_font), in EMOJI_GROUPS order; flags have no Windows tab.
-const EMOJI_ICONS: [Ico; 7] = [
-    Ico(include_bytes!("icons/cat_smileys.svg"), '\u{ED54}'),
-    Ico(include_bytes!("icons/cat_people.svg"), '\u{ED53}'),
-    Ico(include_bytes!("icons/cat_celebration.svg"), '\u{ED55}'),
-    Ico(include_bytes!("icons/cat_food.svg"), '\u{ED56}'),
-    Ico(include_bytes!("icons/cat_travel.svg"), '\u{ED57}'),
-    Ico(include_bytes!("icons/cat_symbols.svg"), '\u{EB51}'),
-    Ico(include_bytes!("icons/cat_flags.svg"), '\u{E7C1}'),
-];
-const ICON_CHEVRON: Ico = Ico(include_bytes!("icons/chevron.svg"), '\u{E76C}');
-
-/// Icon as SVG plus its Segoe Fluent Icons glyph, which Windows draws natively like Win+V.
-#[derive(Clone, Copy)]
-#[cfg_attr(windows, allow(dead_code))]
-struct Ico(&'static [u8], char);
-
-enum Icon<'a> {
-    Svg(Ico),
-    /// Category bar glyph: from the Win+. panel font where Windows has it.
-    Cat(Ico),
-    Text(&'static str, char),
-    Label(&'a str),
-    /// Text in a rounded frame, like the GIF tab of Win+.
-    Boxed(&'static str),
-}
-
-/// Windows: the system icon font (Segoe Fluent Icons on 11, MDL2 Assets on 10). Elsewhere: SVG.
-#[cfg(windows)]
-fn icon_font() -> Option<iced::Font> {
-    static F: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    let fonts = std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Fonts");
-    F.get_or_init(|| {
-        if fonts.join("SegoeIcons.ttf").exists() {
-            Some("Segoe Fluent Icons")
-        } else if fonts.join("segmdl2.ttf").exists() {
-            Some("Segoe MDL2 Assets")
-        } else {
-            None
-        }
-    })
-    .map(iced::Font::with_name)
-}
-#[cfg(not(windows))]
-fn icon_font() -> Option<iced::Font> {
-    None
-}
-
-/// The icon font of the Windows 11 emoji panel itself ("Emoji SIP Fluent Icons"). It ships with
-/// Windows but isn't installed as a system font, so it is loaded from its app folder at start.
-#[cfg(windows)]
-fn sip_font_path() -> std::path::PathBuf {
-    std::path::Path::new(&std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()))
-        .join("SystemApps\\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\\InputApp\\Assets\\Fonts\\EmojiSIPIcons.ttf")
-}
-
-#[cfg(windows)]
-fn load_sip_font() -> Task<Message> {
-    match std::fs::read(sip_font_path()) {
-        Ok(bytes) => iced::font::load(bytes).map(|r| Message::SipFont(r.is_ok())),
-        Err(_) => Task::none(),
-    }
-}
-/// Elsewhere only in debug builds for testing the Windows look: OC_SIP_FONT=/path/to/EmojiSIPIcons.ttf.
-#[cfg(all(not(windows), debug_assertions))]
-fn load_sip_font() -> Task<Message> {
-    match std::env::var_os("OC_SIP_FONT").map(std::fs::read) {
-        Some(Ok(bytes)) => iced::font::load(bytes).map(|r| Message::SipFont(r.is_ok())),
-        _ => Task::none(),
-    }
-}
-#[cfg(all(not(windows), not(debug_assertions)))]
-fn load_sip_font() -> Task<Message> {
-    Task::none()
-}
-
-static SIP_FONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn sip_font() -> Option<iced::Font> {
-    SIP_FONT.load(std::sync::atomic::Ordering::Relaxed).then(|| iced::Font::with_name("Emoji SIP Fluent Icons"))
-}
-
-/// Monochrome icon tinted with the theme's text colour.
-fn svg_icon(icon: Ico, size: f32) -> Element<'static, Message> {
-    if let Some(font) = icon_font() {
-        return text(icon.1).font(font).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into();
-    }
-    #[cfg(windows)]
-    return iced::widget::space::horizontal().width(Length::Fixed(size)).into();
-    #[cfg(not(windows))]
-    iced::widget::svg(iced::widget::svg::Handle::from_memory(icon.0))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
-        .into()
-}
-
-fn tab_button<'a>(icon: Icon<'a>, tip: &'a str, msg: Message, active: bool, accent: Color) -> Element<'a, Message> {
-    let content: Element<_> = match icon {
-        Icon::Svg(b) => svg_icon(b, 20.0),
-        Icon::Cat(b) => match sip_font() {
-            Some(f) if b.1 != '\u{E7C1}' => text(b.1).font(f).size(18).line_height(1.0).width(Length::Fixed(20.0)).height(Length::Fixed(20.0)).center().into(),
-            _ => svg_icon(b, 20.0),
-        },
-        Icon::Text(t, glyph) => match icon_font() {
-            Some(f) => text(glyph).font(f).size(16).into(),
-            None => text(t).size(15).into(),
-        },
-        Icon::Label(t) => text(t).size(14).into(),
-        Icon::Boxed(t) => container(text(t).size(9).font(iced::Font { weight: iced::font::Weight::Bold, ..Default::default() }))
-            .padding([0, 3])
-            .style(|th: &Theme| container::Style { border: Border { color: th.palette().text, width: 1.2, radius: 3.0.into() }, ..Default::default() })
-            .into(),
-    };
-    let bar = container(iced::widget::space::horizontal())
-        .width(Length::Fixed(16.0))
-        .height(Length::Fixed(3.0))
-        .style(move |_: &Theme| container::Style { background: active.then_some(Background::Color(accent)), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() });
-    let b = button(column![container(content).height(Length::Fixed(22.0)).center_y(Length::Fixed(22.0)), bar].spacing(5).align_x(Alignment::Center))
-        .padding([6, 10])
-        .style(subtle_button)
-        .on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
-}
-
-/// An icon from the Win+V panel's own font (see sip_font) where Windows has it, else the usual icon.
-fn sip_icon(icon: Ico, glyph: char, size: f32) -> Element<'static, Message> {
-    match sip_font() {
-        Some(f) => text(glyph).font(f).size(size * 0.8).line_height(1.0).width(Length::Fixed(size)).height(Length::Fixed(size)).center().into(),
-        None => svg_icon(icon, size),
-    }
-}
-
-fn icon_button_sip(icon: Ico, glyph: char, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
-    let b = button(sip_icon(icon, glyph, size)).padding(6).style(subtle_button).on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
-}
-
-fn icon_button(icon: Ico, size: f32, tip: &'static str, msg: Message) -> Element<'static, Message> {
-    let b = button(svg_icon(icon, size)).padding(6).style(subtle_button).on_press(msg);
-    with_tip(b, tip, iced::widget::tooltip::Position::Bottom)
-}
-
-/// The clipboard shortcut drawn as key caps next to the title.
-#[cfg(not(windows))]
-const ICON_TUX: &[u8] = include_bytes!("icons/tux.svg");
-
-/// The clipboard shortcut as it is set now: what the desktop assigned on Wayland, else our own setting.
-fn clipboard_shortcut(cfg: &Config) -> String {
-    #[cfg(target_os = "linux")]
-    if let Some(trigger) = crate::portal::clipboard_trigger() {
-        return trigger;
-    }
-    cfg.hotkey_clipboard.clone()
-}
-
-fn keycaps(combo: &str, dark: bool) -> Element<'static, Message> {
-    let border = if dark { Color::from_rgb8(0x50, 0x50, 0x50) } else { Color::from_rgb8(0xC8, 0xC8, 0xC8) };
-    let cap = move |content: Element<'static, Message>| -> Element<'static, Message> {
-        container(content)
-            .center_x(Length::Shrink)
-            .center_y(Length::Fixed(15.0))
-            .width(Length::Shrink)
-            .padding([0, 3])
-            .style(move |_: &Theme| container::Style { border: Border { color: border, width: 1.0, radius: 3.0.into() }, ..Default::default() })
-            .into()
-    };
-    let caps = combo.split('+').map(|key| match key {
-        // Linux: the Tux key instead of the Windows logo.
-        #[cfg(not(windows))]
-        "Super" | "Win" | "Meta" | "Logo" => cap(
-            iced::widget::svg(iced::widget::svg::Handle::from_memory(ICON_TUX))
-                .width(9)
-                .height(10)
-                .style(|t: &Theme, _| iced::widget::svg::Style { color: Some(t.palette().text) })
-                .into(),
-        ),
-        #[cfg(windows)]
-        "Super" | "Win" | "Meta" | "Logo" => cap(text("Win").size(9).into()),
-        "Period" | "." => cap(text(".").size(10).into()),
-        "Comma" | "," => cap(text(",").size(10).into()),
-        k => cap(text(k.to_string()).size(9).into()),
-    });
-    row(caps).spacing(6).align_y(Alignment::Center).into()
-}
-
-/// Background of the whole panel, like Win+V.
-fn panel_bg(dark: bool) -> Color {
-    if dark { Color::from_rgb8(0x20, 0x20, 0x20) } else { Color::from_rgb8(0xF3, 0xF3, 0xF3) }
-}
-
-/// Tooltip on a light/dark bubble with border and shadow like Windows 11.
-fn with_tip<'a>(content: impl Into<Element<'a, Message>>, label: &'a str, pos: iced::widget::tooltip::Position) -> Element<'a, Message> {
-    let bubble = container(text(label).size(12)).padding([5, 9]).style(|t: &Theme| {
-        let dark = t.palette().background.r < 0.5;
-        container::Style {
-            background: Some(Background::Color(if dark { Color::from_rgb8(0x2C, 0x2C, 0x2C) } else { Color::from_rgb8(0xF9, 0xF9, 0xF9) })),
-            border: Border { color: if dark { Color::from_rgb8(0x45, 0x45, 0x45) } else { Color::from_rgb8(0xE0, 0xE0, 0xE0) }, width: 1.0, radius: 6.0.into() },
-            shadow: iced::Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.18), offset: iced::Vector::new(0.0, 2.0), blur_radius: 6.0 },
-            ..Default::default()
-        }
-    });
-    // iced_tiny_skia's Layer::damage only invalidates quad.bounds (+1px) and ignores
-    // quad.shadow, leaving ghost shadows when a tooltip shrinks or disappears. A
-    // transparent wrapper quad covering the shadow overhang ensures the full area is cleared.
-    let padded = container(bubble)
-        .padding(iced::Padding { top: 6.0, right: 7.0, bottom: 9.0, left: 7.0 })
-        .style(|_: &Theme| container::Style { background: Some(Background::Color(Color::TRANSPARENT)), ..Default::default() });
-    iced::widget::tooltip(content, padded, pos).gap(0).into()
-}
-
-fn search_box<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Message> {
-    let input = text_input(placeholder, value).id(SEARCH).on_input(Message::Query).padding([7, 4]).size(14).style(|t: &Theme, s| {
-        let mut st = text_input::default(t, s);
-        st.border = Border::default();
-        st.background = Background::Color(Color::TRANSPARENT);
-        st
-    });
-    let accent = |t: &Theme| t.palette().primary;
-    // Like Win+.: an X on the right clears the search once there is text.
-    let clear = (!value.is_empty()).then(|| {
-        let b = button(svg_icon(ICON_CLOSE, 12.0)).padding(5).style(subtle_button).on_press(Message::Query(String::new()));
-        with_tip(b, t("Suche löschen", "Clear search"), iced::widget::tooltip::Position::Bottom)
-    });
-    container(row![svg_icon(ICON_SEARCH, 15.0), input].push(clear).spacing(6).align_y(Alignment::Center))
-        .padding([0, 10])
-        .style(move |t: &Theme| {
-            let p = t.extended_palette();
-            container::Style {
-                background: Some(Background::Color(p.background.weakest.color)),
-                border: Border { color: accent(t), width: 1.0, radius: 5.0.into() },
-                ..Default::default()
-            }
-        })
-        .into()
-}
-
-/// Subtle rounded hover/press fill for flat icon, tab and card-action buttons (like Windows 11).
-fn subtle_button(t: &Theme, status: button::Status) -> button::Style {
-    let dark = t.palette().background.r < 0.5;
-    let bg = match status {
-        button::Status::Hovered => Some(Background::Color(if dark { Color::from_rgba(1.0, 1.0, 1.0, 0.07) } else { Color::from_rgba(0.0, 0.0, 0.0, 0.055) })),
-        button::Status::Pressed => Some(Background::Color(if dark { Color::from_rgba(1.0, 1.0, 1.0, 0.10) } else { Color::from_rgba(0.0, 0.0, 0.0, 0.09) })),
-        _ => None,
-    };
-    button::Style { background: bg, text_color: t.palette().text, border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() }
-}
-
-/// Light "card" button look of Windows 11 (tiles, t("Alle löschen", "Clear all")).
-fn card_button(t: &Theme, status: button::Status, dark: bool, selected: bool) -> button::Style {
-    let base = if dark { Color::from_rgb8(0x2D, 0x2D, 0x2D) } else { Color::from_rgb8(0xFB, 0xFB, 0xFB) };
-    let hover = if dark { Color::from_rgb8(0x36, 0x36, 0x36) } else { Color::from_rgb8(0xF0, 0xF0, 0xF0) };
-    let border = if dark { Color::from_rgb8(0x1C, 0x1C, 0x1C) } else { Color::from_rgb8(0xE0, 0xE0, 0xE0) };
-    button::Style {
-        background: Some(Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { hover } else { base })),
-        text_color: t.palette().text,
-        border: Border { color: if selected { t.palette().text } else { border }, width: if selected { 2.0 } else { 1.0 }, radius: 5.0.into() },
-        ..Default::default()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn debug_log_skips_content() {
-        let gif: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GIF89a"[..]);
-        assert!(!loggable(&Message::GifReady(Ok((std::path::PathBuf::from("/tmp/a.gif"), gif)))));
-        assert!(!loggable(&Message::Insert("🙂", false)));
-        assert!(!loggable(&Message::Query("secret".into())));
-        assert!(!loggable(&Message::GifKeyInput("key".into())));
-        assert!(!loggable(&Message::App(AppEvent::Clipboard(Content::Text { text: "x".into(), html: None }))));
-        assert!(loggable(&Message::App(AppEvent::ClipboardHidden)));
-        assert!(loggable(&Message::Close));
-        assert!(loggable(&Message::Pick(1, false)));
     }
 }
