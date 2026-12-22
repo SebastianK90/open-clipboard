@@ -60,8 +60,9 @@ sleep 3
 kill -0 "$PID" 2>/dev/null || fail "app exited after opening the panel"
 sed -n '/Toggle(Clipboard)/,$p' "$LOG" | grep -q "Opened" || fail "panel window did not open"
 echo "ok: panel opened"
-# KWin's virtual mouse rests in the middle of the screen, outside of foot: centered over foot.
-grep -q "captured (1[12][0-9], 110)" "$LOG" || fail "panel did not open over the focused window"
+# KWin's virtual mouse rests in the middle of the screen, outside of foot: centered over foot
+# (at about 120,110; foot rounds its size to whole characters, so a few pixels differ by font).
+grep -Eq "captured \(1[0-2][0-9], (9[0-9]|1[01][0-9])\)" "$LOG" || fail "panel did not open over the focused window"
 echo "ok: panel opened over the focused window"
 
 "$BIN" toggle
