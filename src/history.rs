@@ -36,7 +36,7 @@ impl Content {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: u64,
     pub content: Content,
@@ -46,7 +46,7 @@ pub struct Item {
     pub hash: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct History {
     pub items: Vec<Item>,
     next_id: u64,
@@ -151,13 +151,12 @@ impl History {
         h
     }
 
-    /// Serialises on the caller's thread, writes atomically. Only pinned items unless `keep_unpinned`.
-    pub fn snapshot(&self, keep_unpinned: bool) -> Vec<u8> {
-        let view = History {
-            items: self.items.iter().filter(|i| keep_unpinned || i.pinned).cloned().collect(),
-            next_id: self.next_id,
-        };
-        postcard::to_allocvec(&view).unwrap_or_default()
+    /// What goes to disk: only pinned items unless `keep_unpinned`. Cheap, images are shared.
+    /// `next_id` follows from the items, so snapshots with the same items are equal.
+    pub fn snapshot(&self, keep_unpinned: bool) -> History {
+        let items: Vec<Item> = self.items.iter().filter(|i| keep_unpinned || i.pinned).cloned().collect();
+        let next_id = items.iter().map(|i| i.id).max().unwrap_or(0);
+        History { items, next_id }
     }
 }
 
@@ -232,7 +231,7 @@ fn unprotect(bytes: Vec<u8>) -> Option<Vec<u8>> {
 }
 
 enum WriteCmd {
-    Write(Vec<u8>),
+    Write(History),
     Flush(std::sync::mpsc::Sender<()>),
 }
 
@@ -242,24 +241,40 @@ fn writer() -> &'static std::sync::mpsc::Sender<WriteCmd> {
         let (tx, rx) = std::sync::mpsc::channel::<WriteCmd>();
         std::thread::Builder::new()
             .name("history-writer".into())
-            .spawn(move || {
-                while let Ok(cmd) = rx.recv() {
-                    match cmd {
-                        WriteCmd::Write(bytes) => write_atomic(bytes),
-                        WriteCmd::Flush(done) => {
-                            let _ = done.send(());
-                        }
-                    }
-                }
-            })
+            .spawn(move || run_writer(rx, &History::path()))
             .ok();
         tx
     })
 }
 
-/// Queues a history snapshot for ordered atomic writing on the dedicated writer thread.
-pub fn save_async(bytes: Vec<u8>) {
-    let _ = writer().send(WriteCmd::Write(bytes));
+/// Writes the newest queued snapshot, and only if it differs from the last one written.
+/// shortcut: with "keep history after restart" every copy still rewrites the whole file;
+/// store images as separate files if that gets too slow.
+fn run_writer(rx: std::sync::mpsc::Receiver<WriteCmd>, path: &std::path::Path) {
+    let mut written: Option<History> = None;
+    while let Ok(cmd) = rx.recv() {
+        let (mut newest, mut waiting) = (None, Vec::new());
+        for cmd in std::iter::once(cmd).chain(rx.try_iter()) {
+            match cmd {
+                WriteCmd::Write(h) => newest = Some(h),
+                WriteCmd::Flush(done) => waiting.push(done),
+            }
+        }
+        if let Some(h) = newest
+            && written.as_ref() != Some(&h)
+            && write(path, &h)
+        {
+            written = Some(h);
+        }
+        for done in waiting {
+            let _ = done.send(());
+        }
+    }
+}
+
+/// Queues a history snapshot for the dedicated writer thread.
+pub fn save_async(snapshot: History) {
+    let _ = writer().send(WriteCmd::Write(snapshot));
 }
 
 /// Waits until all queued history writes have completed (used before process exit).
@@ -270,12 +285,16 @@ pub fn flush() {
     }
 }
 
-pub fn write_atomic(bytes: Vec<u8>) {
-    if let Some(data) = protect(bytes)
-        && let Err(e) = crate::config::write_atomic(&History::path(), &data, true)
-    {
-        eprintln!("open-clipboard: cannot save {}: {e}", History::path().display());
+/// Returns whether the file now holds `h`.
+fn write(path: &std::path::Path, h: &History) -> bool {
+    let saved = postcard::to_allocvec(h).map_err(|e| e.to_string()).and_then(|bytes| {
+        let data = protect(bytes).ok_or("encryption failed")?;
+        crate::config::write_atomic(path, &data, true).map_err(|e| e.to_string())
+    });
+    if let Err(e) = &saved {
+        eprintln!("open-clipboard: cannot save {}: {e}", path.display());
     }
+    saved.is_ok()
 }
 
 /// Keeps only the `keep` newest `history.bin.bak-<time>` files next to `path`.
@@ -325,9 +344,40 @@ mod tests {
         h.clear_unpinned();
         assert_eq!(h.items.len(), 1);
         assert!(!h.add(t("   "), 2));
-        let bytes = h.snapshot(false);
-        let back: History = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(back.items.len(), 1);
+    }
+
+    #[test]
+    fn only_changes_to_saved_items_are_written() {
+        let dir = std::env::temp_dir().join(format!("oc-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.bin");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let thread = std::thread::spawn(move || run_writer(rx, &p));
+        // Saves `h` like the app does and tells whether the file was written.
+        let written = |h: &History, keep_unpinned| {
+            let _ = std::fs::remove_file(&path);
+            let (done, wait) = std::sync::mpsc::channel();
+            tx.send(WriteCmd::Write(h.snapshot(keep_unpinned))).unwrap();
+            tx.send(WriteCmd::Flush(done)).unwrap();
+            wait.recv().unwrap();
+            path.exists()
+        };
+        let mut h = History::default();
+        h.add(t("pinned"), 5);
+        h.toggle_pin(h.items[0].id);
+        assert!(written(&h, false), "the first save always writes");
+        h.add(t("copy"), 5);
+        assert!(!written(&h, false), "a plain copy changes nothing on disk");
+        assert!(written(&h, true), "it does when the whole history is kept");
+        assert!(written(&h, false), "switching that off removes the copy again");
+        assert_eq!(History::load_from(&path, true).items.len(), 1);
+        h.add(Content::Text { text: "pinned".into(), html: Some("<b>pinned</b>".into()) }, 5);
+        assert!(written(&h, false), "new formatting of a pinned entry");
+        assert_eq!(History::load_from(&path, true), h.snapshot(false));
+        drop(tx);
+        thread.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

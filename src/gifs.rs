@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// One GIF: a small animated preview for the grid, a bigger file to paste.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gif {
     pub id: String,
     pub preview: String,
@@ -18,7 +18,7 @@ pub struct Gif {
 }
 
 /// Decoded preview frames with their delays in ms.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Anim {
     frames: Arc<[(Handle, u32)]>,
     total: u32,

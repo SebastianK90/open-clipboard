@@ -713,7 +713,12 @@ pub(crate) mod integration {
     }
 
     #[cfg(windows)]
-    pub fn install(_cfg: &crate::config::Config) {}
+    pub fn install(_cfg: &crate::config::Config) {
+        // Keep the autostart entry pointing at the current .exe location.
+        if autostart_enabled() {
+            let _ = autostart(true);
+        }
+    }
 
     #[cfg(windows)]
     pub fn sync_kwin_position(_mode: crate::config::WindowPosition, _win_size: (f32, f32), _fallback_screen: Option<(f32, f32)>) {}

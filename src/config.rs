@@ -137,15 +137,23 @@ impl Default for Config {
     }
 }
 
+/// The user's directory; unit tests get a scratch one so they never touch real settings or history.
+fn base(dir: Option<PathBuf>) -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("oc-test-{}", std::process::id()));
+    }
+    dir.unwrap_or_else(std::env::temp_dir)
+}
+
 pub fn config_dir() -> PathBuf {
-    let d = dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("open-clipboard");
+    let d = base(dirs::config_dir()).join("open-clipboard");
     let _ = std::fs::create_dir_all(&d);
     d
 }
 
 /// Holds the clipboard history and the portal token, so on Unix only the owner may enter it.
 pub fn data_dir() -> PathBuf {
-    let d = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("open-clipboard");
+    let d = base(dirs::data_dir()).join("open-clipboard");
     let _ = std::fs::create_dir_all(&d);
     #[cfg(unix)]
     let _ = std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700));

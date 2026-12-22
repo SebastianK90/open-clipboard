@@ -84,7 +84,10 @@ impl App {
             }
             Message::GifList(..) => Task::none(),
             Message::GifAnim(id, a) => {
-                self.gif_anims.insert(id, a);
+                // Previews are big: drop those that arrive after the panel closed or the list changed.
+                if self.window.is_some() && self.tab == Tab::Gif && self.gif_list.iter().any(|g| g.id == id) {
+                    self.gif_anims.insert(id, a);
+                }
                 Task::none()
             }
             Message::GifPick(i) => {
@@ -152,6 +155,9 @@ impl App {
     pub(super) fn gif_load_anims(&mut self) -> Task<Message> {
         let list = &self.gif_list;
         self.gif_anims.retain(|id, _| list.iter().any(|g| &g.id == id));
+        if self.window.is_none() {
+            return Task::none();
+        }
         Task::batch(self.gif_list.iter().filter(|g| !self.gif_anims.contains_key(&g.id)).map(|g| {
             let id = g.id.clone();
             Task::future(gifs::anim(g.preview.clone())).then(move |r| match r {
@@ -159,6 +165,19 @@ impl App {
                 Err(_) => Task::none(),
             })
         }))
+    }
+
+    /// Previews take up to a few hundred MB: hand that back when the panel closes.
+    pub(super) fn free_gif_anims(&mut self) {
+        if self.gif_anims.is_empty() {
+            return;
+        }
+        self.gif_anims.clear();
+        // glibc keeps about a third of it for itself otherwise (measured: 90 MB left, 22 MB with this).
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 
     /// GIF tab like Win+.: title, "Powered by GIPHY", three columns of animated previews.
