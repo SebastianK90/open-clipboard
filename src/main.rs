@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! open-clipboard: clipboard history (Win+V) and emoji panel (Win+.) for Windows and Linux.
+#[cfg(windows)]
+mod caret;
 mod catalog;
 mod clip;
 mod config;
@@ -251,7 +253,7 @@ pub(crate) mod integration {
     }
 
     /// Wayland apps can't place their own windows. On KDE a KWin window rule implements
-    /// Mouse (under mouse, default), Centered, Tray (bottom-right), and Last (remembered).
+    /// Focus (kwin-focus.js, default), Mouse (under mouse), Centered, Tray (bottom-right), and Last (remembered).
     #[cfg(target_os = "linux")]
     pub fn sync_kwin_position(mode: crate::config::WindowPosition, win_size: (f32, f32), fallback_screen: Option<(f32, f32)>) {
         if !std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE")) {
@@ -278,6 +280,39 @@ pub(crate) mod integration {
                 .args(["--session", "--type=method_call", "--dest=org.kde.KWin", "/KWin", "org.kde.KWin.reconfigure"])
                 .status();
             *LAST_RECONFIGURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        }
+        sync_kwin_script(mode == crate::config::WindowPosition::Focus);
+    }
+
+    /// Loads or unloads the KWin script that moves the opening panel to the focused window.
+    /// It lives in KWin until KWin exits, so it is loaded again on every start of the app.
+    #[cfg(target_os = "linux")]
+    fn sync_kwin_script(on: bool) {
+        const NAME: &str = "string:open-clipboard-focus";
+        static LOADED: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        if loaded.replace(on) == Some(on) {
+            return;
+        }
+        let call = |method: &str, args: &[&str]| {
+            let out = std::process::Command::new("dbus-send")
+                .args(["--session", "--print-reply", "--reply-timeout=1000", "--dest=org.kde.KWin", "/Scripting"])
+                .arg(format!("org.kde.kwin.Scripting.{method}"))
+                .args(args)
+                .output();
+            if crate::debug::on() {
+                eprintln!("[kwin] {method}: {out:?}");
+            }
+        };
+        call("unloadScript", &[NAME]);
+        if on {
+            let path = crate::config::data_dir().join("kwin-focus.js");
+            let js = include_str!("kwin-focus.js").replace("@APP_ID@", crate::portal::APP_ID);
+            if let Err(e) = crate::config::write_atomic(&path, js.as_bytes(), true) {
+                return eprintln!("open-clipboard: cannot write {}: {e}", path.display());
+            }
+            call("loadScript", &[&format!("string:{}", path.display()), NAME]);
+            call("start", &[]);
         }
     }
 
@@ -420,7 +455,8 @@ pub(crate) mod integration {
                     && KwinRulesDoc::val(l, "placementrule") == Some("2")
                     && KwinRulesDoc::val(l, "positionrule").is_none()
             }
-            WindowPosition::Mouse => {
+            // Focus: under the mouse is where the panel opens if KWin does not run our script.
+            WindowPosition::Focus | WindowPosition::Mouse => {
                 KwinRulesDoc::val(l, "placement") == Some("7")
                     && KwinRulesDoc::val(l, "placementrule") == Some("2")
                     && KwinRulesDoc::val(l, "positionrule").is_none()
@@ -452,7 +488,7 @@ pub(crate) mod integration {
                 pos_body.push("placement=5".into());
                 pos_body.push("placementrule=2".into());
             }
-            WindowPosition::Mouse => {
+            WindowPosition::Focus | WindowPosition::Mouse => {
                 pos_body.push("placement=7".into());
                 pos_body.push("placementrule=2".into());
             }

@@ -1,16 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-const LAYOUT: u32 = 3;
+const LAYOUT: u32 = 4;
 pub const DEFAULT_WIDTH: f32 = 361.33334;
 pub const DEFAULT_HEIGHT: f32 = 400.0;
 
-/// Where the main panel opens: mouse cursor (default), centered, system tray corner, or last position.
+/// Where the main panel opens: at the focused input (default), mouse cursor, centered, system tray corner, or last position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowPosition {
     #[default]
     #[serde(alias = "default")]
+    Focus,
     Mouse,
     Centered,
     Tray,
@@ -18,11 +19,14 @@ pub enum WindowPosition {
 }
 
 impl WindowPosition {
-    pub const ALL: [Self; 4] = [Self::Mouse, Self::Centered, Self::Tray, Self::Last];
+    pub const ALL: [Self; 5] = [Self::Focus, Self::Mouse, Self::Centered, Self::Tray, Self::Last];
 
     pub fn label(self) -> &'static str {
         use crate::i18n::t;
         match self {
+            // Only Windows tells where the text caret is, Linux gets as far as the window.
+            Self::Focus if cfg!(windows) => t("Eingabefeld", "Input field"),
+            Self::Focus => t("Aktives Fenster", "Active window"),
             Self::Mouse => t("Mausposition", "Mouse position"),
             Self::Centered => t("Zentriert", "Centered"),
             Self::Tray => t("Systemtray", "System tray"),
@@ -120,7 +124,7 @@ impl Default for Config {
             restore_empty_clipboard: true,
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
-            window_position: WindowPosition::Mouse,
+            window_position: WindowPosition::Focus,
             pos: None,
             skin_tone: 0,
             language: "auto".into(),
@@ -222,7 +226,14 @@ impl Config {
                 });
                 if c.layout < LAYOUT {
                     let d = Config::default();
-                    (c.width, c.height, c.layout) = (d.width, d.height, LAYOUT);
+                    if c.layout < 3 {
+                        (c.width, c.height) = (d.width, d.height);
+                    }
+                    // Mouse was the default before layout 4 and saved without being chosen.
+                    if c.window_position == WindowPosition::Mouse {
+                        c.window_position = d.window_position;
+                    }
+                    c.layout = LAYOUT;
                     save = true;
                 }
                 if c.clamp_size() {
@@ -273,6 +284,20 @@ mod tests {
     }
 
     #[test]
+    fn old_mouse_default_moves_to_the_focused_input_once() {
+        use super::WindowPosition::*;
+        let dir = std::env::temp_dir().join(format!("oc-config-pos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        for (layout, saved, expected) in [(3, "mouse", Focus), (3, "tray", Tray), (4, "mouse", Mouse)] {
+            std::fs::write(&path, format!(r#"{{"layout": {layout}, "width": 500.0, "height": 600.0, "window_position": "{saved}"}}"#)).unwrap();
+            let c = super::Config::load_from(&path).0;
+            assert_eq!((c.window_position, c.width, c.height), (expected, 500.0, 600.0));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn old_config_has_layout_zero() {
         let c: super::Config = serde_json::from_str(r#"{"width": 360.0, "height": 500.0}"#).unwrap();
         assert_eq!(c.layout, 0);
@@ -284,12 +309,13 @@ mod tests {
         assert_eq!(c.picker_pos, super::PickerPos::default());
         assert_eq!((c.picker_pos.tab.as_str(), c.picker_pos.group, c.picker_pos.scroll), ("emoji", usize::MAX, 0.0));
         assert_eq!(c.pos, None);
-        assert_eq!(c.window_position, super::WindowPosition::Mouse);
+        assert_eq!(c.window_position, super::WindowPosition::Focus);
         let with_pos: super::Config = serde_json::from_str(r#"{"pos": [120.5, 240.0], "window_position": "tray"}"#).unwrap();
         assert_eq!(with_pos.pos, Some((120.5, 240.0)));
         assert_eq!(with_pos.window_position, super::WindowPosition::Tray);
         for (raw, expected) in [
-            ("\"default\"", super::WindowPosition::Mouse),
+            ("\"default\"", super::WindowPosition::Focus),
+            ("\"focus\"", super::WindowPosition::Focus),
             ("\"mouse\"", super::WindowPosition::Mouse),
             ("\"centered\"", super::WindowPosition::Centered),
             ("\"tray\"", super::WindowPosition::Tray),

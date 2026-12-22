@@ -58,8 +58,8 @@ jobs:
         with:
           name: linux-binary
       - name: Install KWin
-        run: dnf install -y kwin-wayland wl-clipboard dbus-daemon dbus-tools mesa-dri-drivers procps-ng
-      - name: Test under KWin (start, open panel, record clipboard)
+        run: dnf install -y kwin-wayland wl-clipboard foot dbus-daemon dbus-tools mesa-dri-drivers procps-ng
+      - name: Test under KWin (start, open panel at the focused window, record clipboard)
         run: |
           rpm -q --whatprovides kwin-wayland
           chmod +x open-clipboard
