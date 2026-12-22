@@ -1,5 +1,5 @@
-//! Window placement math and platform helpers for the four positioning modes:
-//! Mouse (cursor, default), Centered, Tray (system-tray corner), and Last (remembered).
+//! Window placement math and platform helpers for the positioning modes:
+//! Focus (focused input, default), Mouse (cursor), Centered, Tray (system-tray corner), and Last (remembered).
 use crate::config::WindowPosition;
 use iced::{Point, window};
 
@@ -20,6 +20,52 @@ pub enum TrayCorner {
     BottomLeft,
 }
 
+/// What had the focus when the panel was requested, in screen pixels.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Focus {
+    /// Text caret, or the input field around it.
+    pub field: Option<WorkArea>,
+    pub window: Option<WorkArea>,
+    pub cursor: Option<(i32, i32)>,
+}
+
+impl Focus {
+    /// The field, else the mouse while it is in the focused window (most likely clicked there).
+    /// A field taller than `max_height` is a whole document and says nothing about the caret.
+    fn anchor(&self, max_height: u32) -> Option<WorkArea> {
+        self.field.filter(|f| f.height <= max_height).or_else(|| {
+            self.cursor
+                .filter(|&(x, y)| {
+                    self.window.is_none_or(|w| x >= w.x && y >= w.y && x < w.x + w.width as i32 && y < w.y + w.height as i32)
+                })
+                .map(|(x, y)| WorkArea { x, y, width: 0, height: 0 })
+        })
+    }
+
+    /// Picks the monitor to open on.
+    #[cfg(windows)]
+    fn point(&self) -> Option<(i32, i32)> {
+        self.anchor(u32::MAX).map(|a| (a.x, a.y)).or_else(|| self.window.map(center_of))
+    }
+}
+
+fn center_of(r: WorkArea) -> (i32, i32) {
+    (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
+}
+
+/// Opens below the focused input, or above it in the lower half of the screen; without a known
+/// input centered over the focused window. src/kwin-focus.js does the same for KDE Wayland.
+pub fn place_at_focus(focus: Focus, area: WorkArea, size: (u32, u32), gap: i32) -> (i32, i32) {
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let pos = match focus.anchor(area.height / 3) {
+        Some(a) if center_of(a).1 >= center_of(area).1 => Some((a.x, a.y - gap - h)),
+        Some(a) => Some((a.x, a.y + a.height as i32 + gap)),
+        None => focus.window.map(|r| (center_of(r).0 - w / 2, center_of(r).1 - h / 2)),
+    };
+    // Same clamping (and centering without any anchor) as a remembered position.
+    place_panel(WindowPosition::Last, pos, area, size, TrayCorner::BottomRight, 0)
+}
+
 /// Computes the top-left window position clamped inside `area`. All inputs are in the same pixel space.
 pub fn place_panel(mode: WindowPosition, anchor: Option<(i32, i32)>, area: WorkArea, size: (u32, u32), corner: TrayCorner, margin: i32) -> (i32, i32) {
     let free_x = (i64::from(area.width) - i64::from(size.0)).max(0);
@@ -31,7 +77,7 @@ pub fn place_panel(mode: WindowPosition, anchor: Option<(i32, i32)>, area: WorkA
     let m = i64::from(margin.max(0));
     let (px, py) = match mode {
         WindowPosition::Centered => center,
-        WindowPosition::Mouse | WindowPosition::Last => anchor.unwrap_or(center),
+        WindowPosition::Focus | WindowPosition::Mouse | WindowPosition::Last => anchor.unwrap_or(center),
         WindowPosition::Tray => match corner {
             TrayCorner::BottomRight => ((i64::from(area.x) + free_x - m) as i32, (i64::from(area.y) + free_y - m) as i32),
             TrayCorner::TopRight => ((i64::from(area.x) + free_x - m) as i32, (i64::from(area.y) + m) as i32),
@@ -145,12 +191,14 @@ mod win {
     use std::sync::Mutex;
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowRect};
 
     #[derive(Clone, Copy)]
     struct Req {
         mode: WindowPosition,
         saved: Option<Point>,
+        focus: Focus,
     }
 
     static REQ: Mutex<Option<Req>> = Mutex::new(None);
@@ -184,13 +232,41 @@ mod win {
     }
 
     pub fn window_position(mode: WindowPosition, saved: Option<Point>) -> window::Position {
-        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Req { mode, saved });
+        // Asked now, while the target app still has the focus.
+        let focus = if mode == WindowPosition::Focus { focus() } else { Focus::default() };
+        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Req { mode, saved, focus });
         window::Position::SpecificWith(|win, screen| {
             let Some(req) = *REQ.lock().unwrap_or_else(|e| e.into_inner()) else {
                 return Point::ORIGIN;
             };
             compute(req, win, screen)
         })
+    }
+
+    fn cursor_pos() -> Option<POINT> {
+        let mut p = POINT { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some(p)
+    }
+
+    fn focus() -> Focus {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let window = unsafe {
+            let h = GetForegroundWindow();
+            (!h.is_null() && GetWindowRect(h, &mut r) != 0).then(|| rect_to_area(r))
+        };
+        let focus = Focus { field: crate::caret::field(), window, cursor: cursor_pos().map(|p| (p.x, p.y)) };
+        if crate::debug::on() {
+            eprintln!("[placement] {}ms {focus:?}", crate::debug::ms());
+        }
+        focus
+    }
+
+    /// Scale of the monitor showing `mi`; the panel gets this one, not the primary monitor's.
+    fn monitor_scale(mi: &MONITORINFO) -> Option<f32> {
+        let (mut x, mut y) = (0, 0);
+        let pt = POINT { x: mi.rcMonitor.left, y: mi.rcMonitor.top };
+        let ok = unsafe { GetDpiForMonitor(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) } == 0;
+        (ok && x > 0).then_some(x as f32 / 96.0)
     }
 
     fn compute(req: Req, win: Size, screen: Size) -> Point {
@@ -203,15 +279,16 @@ mod win {
         } else {
             1.0
         };
-        let cursor = unsafe {
-            let mut p = POINT { x: 0, y: 0 };
-            (GetCursorPos(&mut p) != 0).then_some(p)
-        };
+        let cursor = cursor_pos();
         let (mi, anchor) = match req.mode {
             WindowPosition::Centered => (cursor.and_then(|p| monitor_info(p, MONITOR_DEFAULTTONEAREST)).unwrap_or(prim), None),
             WindowPosition::Mouse => (
                 cursor.and_then(|p| monitor_info(p, MONITOR_DEFAULTTONEAREST)).unwrap_or(prim),
                 cursor.map(|p| (p.x, p.y)),
+            ),
+            WindowPosition::Focus => (
+                req.focus.point().and_then(|(x, y)| monitor_info(POINT { x, y }, MONITOR_DEFAULTTONEAREST)).unwrap_or(prim),
+                None,
             ),
             WindowPosition::Tray => (prim, None),
             WindowPosition::Last => match req.saved {
@@ -224,9 +301,14 @@ mod win {
         };
         let area = rect_to_area(mi.rcWork);
         let corner = tray_corner(mi.rcMonitor, mi.rcWork);
-        let size = ((win.width * scale).round().max(1.0) as u32, (win.height * scale).round().max(1.0) as u32);
-        let margin = (12.0 * scale).round() as i32;
-        let (x, y) = place_panel(req.mode, anchor, area, size, corner, margin);
+        let own = monitor_scale(&mi).unwrap_or(scale);
+        let size = ((win.width * own).round().max(1.0) as u32, (win.height * own).round().max(1.0) as u32);
+        let margin = (12.0 * own).round() as i32;
+        let (x, y) = if req.mode == WindowPosition::Focus {
+            place_at_focus(req.focus, area, size, margin)
+        } else {
+            place_panel(req.mode, anchor, area, size, corner, margin)
+        };
         Point::new(x as f32 / scale, y as f32 / scale)
     }
 }
@@ -239,17 +321,17 @@ mod x11 {
     #[derive(Clone, Copy)]
     struct Req {
         mode: WindowPosition,
-        cursor: Option<(i32, i32)>,
+        focus: Focus,
         work_area: Option<WorkArea>,
     }
 
     static REQ: Mutex<Option<Req>> = Mutex::new(None);
 
-    fn query_x11() -> (Option<(i32, i32)>, Option<WorkArea>) {
+    fn query_x11() -> (Focus, Option<WorkArea>) {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::*;
         let Ok((conn, screen)) = x11rb::connect(None) else {
-            return (None, None);
+            return (Focus::default(), None);
         };
         let root = conn.setup().roots[screen].root;
         let cursor = conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).map(|r| (i32::from(r.root_x), i32::from(r.root_y)));
@@ -264,17 +346,30 @@ mod x11 {
                 Some(WorkArea { x: v.next()? as i32, y: v.next()? as i32, width: v.next()?, height: v.next()? })
             })
             .filter(|a| a.width > 0 && a.height > 0);
-        (cursor, work_area)
+        let window = conn
+            .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|a| conn.get_property(false, root, a.atom, AtomEnum::WINDOW, 0, 1).ok())
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32()?.next())
+            .filter(|w| *w != 0)
+            .and_then(|w| {
+                let g = conn.get_geometry(w).ok()?.reply().ok()?;
+                let p = conn.translate_coordinates(w, root, 0, 0).ok()?.reply().ok()?;
+                Some(WorkArea { x: p.dst_x.into(), y: p.dst_y.into(), width: g.width.into(), height: g.height.into() })
+            });
+        (Focus { field: None, window, cursor }, work_area)
     }
 
     pub fn window_position(mode: WindowPosition, saved: Option<Point>) -> window::Position {
         match mode {
             WindowPosition::Centered => return window::Position::Centered,
             WindowPosition::Last => return saved.map_or(window::Position::Centered, window::Position::Specific),
-            WindowPosition::Mouse | WindowPosition::Tray => {}
+            WindowPosition::Focus | WindowPosition::Mouse | WindowPosition::Tray => {}
         }
-        let (cursor, work_area) = query_x11();
-        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Req { mode, cursor, work_area });
+        let (focus, work_area) = query_x11();
+        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Req { mode, focus, work_area });
         window::Position::SpecificWith(|win, screen| {
             let Some(req) = *REQ.lock().unwrap_or_else(|e| e.into_inner()) else {
                 return Point::ORIGIN;
@@ -285,9 +380,13 @@ mod x11 {
                 width: screen.width.round().max(1.0) as u32,
                 height: (screen.height - if req.mode == WindowPosition::Tray { 48.0 } else { 0.0 }).round().max(1.0) as u32,
             });
-            let anchor = if req.mode == WindowPosition::Mouse { req.cursor } else { None };
+            let anchor = if req.mode == WindowPosition::Mouse { req.focus.cursor } else { None };
             let size = (win.width.round().max(1.0) as u32, win.height.round().max(1.0) as u32);
-            let (x, y) = place_panel(req.mode, anchor, area, size, TrayCorner::BottomRight, 12);
+            let (x, y) = if req.mode == WindowPosition::Focus {
+                place_at_focus(req.focus, area, size, 12)
+            } else {
+                place_panel(req.mode, anchor, area, size, TrayCorner::BottomRight, 12)
+            };
             Point::new(x as f32, y as f32)
         })
     }
@@ -296,6 +395,27 @@ mod x11 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_opens_below_the_input_and_above_it_in_the_lower_half() {
+        let area = WorkArea { x: 0, y: 0, width: 1920, height: 1040 };
+        let place = |f: Focus| place_at_focus(f, area, (360, 400), 12);
+        let field = |x, y, height| Focus { field: Some(WorkArea { x, y, width: 2, height }), ..Default::default() };
+        assert_eq!(place(field(300, 200, 20)), (300, 232));
+        assert_eq!(place(field(300, 900, 20)), (300, 488));
+        // Exactly at the middle counts as the lower half; the right edge keeps the panel on screen.
+        assert_eq!(place(field(1900, 510, 20)), (1560, 98));
+        assert_eq!(place(field(300, 509, 20)), (300, 541));
+
+        // No caret: the mouse if it is in the focused window, else centered over that window.
+        let window = Some(WorkArea { x: 1000, y: 100, width: 800, height: 600 });
+        assert_eq!(place(Focus { field: None, window, cursor: Some((1100, 650)) }), (1100, 238));
+        assert_eq!(place(Focus { field: None, window, cursor: Some((10, 10)) }), (1220, 200));
+        // A document filling the window is no usable field.
+        let doc = Some(WorkArea { x: 1000, y: 130, width: 800, height: 570 });
+        assert_eq!(place(Focus { field: doc, window, cursor: Some((10, 10)) }), (1220, 200));
+        assert_eq!(place(Focus::default()), (780, 320));
+    }
 
     #[test]
     fn places_panel_for_all_four_modes_and_negative_monitors() {

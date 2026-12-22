@@ -104,6 +104,8 @@ open-clipboard is running in the background and can be found in the system tray.
 You can open the panel anytime via shortcut or the tray icon.	Panel můžete kdykoli otevřít klávesovou zkratkou nebo kliknutím na ikonu v liště.	Vous pouvez ouvrir le panneau à tout moment via le raccourci ou l'icône de la barre d'état.	Puoi aprire il pannello in qualsiasi momento tramite scorciatoia o l'icona nell'area di notifica.	ショートカットまたはトレイアイコンからいつでもパネルを開けます。
 Window position	Pozice okna	Position de la fenêtre	Posizione della finestra	ウィンドウの位置
 Centered	Vycentrované	Centré	Centrata	中央
+Input field	Vstupní pole	Champ de saisie	Campo di testo	入力欄
+Active window	Aktivní okno	Fenêtre active	Finestra attiva	アクティブウィンドウ
 Mouse position	Pozice myši	Position de la souris	Posizione del mouse	マウス位置
 System tray	Oznamovací oblast	Zone de notification	Area di notifica	システムトレイ
 Last position	Poslední pozice	Dernière position	Ultima posizione	前回の位置

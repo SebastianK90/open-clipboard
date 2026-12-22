@@ -122,7 +122,7 @@ impl App {
                 row![
                     text(t("Fensterposition", "Window position")).width(Length::Fixed(130.0)),
                     pick_list(WindowPosition::ALL.map(WindowPosition::label), Some(c.window_position.label()), |v| {
-                        let mode = WindowPosition::ALL.into_iter().find(|m| m.label() == v).unwrap_or(WindowPosition::Mouse);
+                        let mode = WindowPosition::ALL.into_iter().find(|m| m.label() == v).unwrap_or_default();
                         Message::Set(Setting::WindowPosition(mode))
                     }),
                 ]
