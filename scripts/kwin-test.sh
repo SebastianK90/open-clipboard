@@ -71,8 +71,9 @@ kill "$FOOT"
 sleep 1
 "$BIN" toggle
 sleep 3
-# No window left: below the mouse, as low as the screen allows.
-grep "captured" "$LOG" | tail -n 1 | grep -q "captured (6[34][0-9], 400)" || fail "panel did not open at the mouse"
+# No window left: next to the mouse. KWin 5 rests it at y 399 (upper half, panel below it),
+# KWin 6 at y 400 (lower half, panel above it).
+grep "captured" "$LOG" | tail -n 1 | grep -Eq "captured \(6[34][0-9], (400|0)\)" || fail "panel did not open at the mouse"
 echo "ok: panel opened at the mouse"
 
 "$BIN" quit
