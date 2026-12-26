@@ -236,6 +236,7 @@ def target(out):
     win, entry = Gtk.Window(title="target"), Gtk.Entry()
     entry.connect("changed", lambda e: open(out, "w").write(e.get_text()))
     entry.connect("key-press-event", key)
+    entry.connect("focus-in-event", lambda *_: open(out, "a").close())  # tells the test it is ready
     win.add(entry)
     win.show_all()
     Gtk.main()

@@ -139,5 +139,6 @@ def target(out):
     text.trace_add("write", changed)
     entry = tkinter.Entry(root, textvariable=text)
     entry.pack()
+    entry.bind("<FocusIn>", lambda _: open(out, "a").close())  # tells the test it is ready
     root.after(500, lambda: (root.focus_force(), entry.focus_set()))
     root.mainloop()

@@ -62,6 +62,8 @@ def main(binary):
         desktop.prepare(home, {"language": "en", "welcomed": True})
         desktop.start(start, wait)
         start(sys.executable, os.path.abspath(__file__), "target", typed)
+        # A window that comes up later would take the focus away from the panel.
+        wait("text field has the focus", lambda: os.path.exists(typed), 30)
         app = start(binary, out=log)
 
         wait("tray icon registers", lambda: desktop.tray_ready(app.pid), 30)
