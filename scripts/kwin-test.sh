@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs open-clipboard under a headless KWin (kwin_wayland --virtual) and checks that it starts,
-# opens its panel and records the clipboard. Portal features (shortcuts, auto-paste) are not covered.
+# opens its panel and records the clipboard. Shortcuts and auto-paste: see scripts/desktop-test.
 # Usage: dbus-run-session -- scripts/kwin-test.sh path/to/open-clipboard
 # Needs kwin_wayland, wl-clipboard and foot (the focused app). Uses a throwaway HOME, so it never touches real history.
 set -euo pipefail

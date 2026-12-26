@@ -1,6 +1,7 @@
 # Builds and tests on every pull request and push to main, on the systems the app ships for.
-# Runners have no real desktop: the smoke tests check that the app starts, opens its panel
-# and records the clipboard, not global shortcuts or auto-paste (those need the portals' dialogs).
+# scripts/desktop-test clicks the tray icon, presses the global shortcuts and checks that the pick is
+# pasted, on X11, Wayland and Windows. Not covered: the permission dialogs of the real desktop portals
+# and taking Win+V over from Windows (the app ignores injected key presses there on purpose).
 name: CI
 
 on:
@@ -40,6 +41,16 @@ jobs:
           weston --backend=headless --socket=wayland-1 --idle-time=0 &
           sleep 3
           WAYLAND_DISPLAY=wayland-1 dbus-run-session -- scripts/smoke-test.sh target/debug/open-clipboard
+
+      - name: Install the desktop test's tools
+        run: |
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb openbox xdotool xclip libxkbcommon-x11-0 sway wtype wl-clipboard
+
+      - name: Tray, shortcuts and auto-paste on X11
+        run: dbus-run-session -- scripts/desktop-test/run.py x11 target/debug/open-clipboard
+
+      - name: Tray, shortcuts and auto-paste on Wayland (sway)
+        run: dbus-run-session -- scripts/desktop-test/run.py wayland target/debug/open-clipboard
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -88,3 +99,6 @@ jobs:
 
       - name: Smoke test
         run: scripts/smoke-test.sh target/x86_64-pc-windows-gnu/release/open-clipboard.exe
+
+      - name: Tray, shortcuts and auto-paste
+        run: python scripts/desktop-test/run.py windows target/x86_64-pc-windows-gnu/release/open-clipboard.exe
