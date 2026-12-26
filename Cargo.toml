@@ -44,7 +44,7 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 # Already pulled in by enigo; windows-sys has no COM interfaces, which finding the text caret needs.
-windows = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 interprocess = "2.4"
 tray-icon = { version = "0.28", default-features = false }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
