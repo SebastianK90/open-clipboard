@@ -4,8 +4,17 @@ use iced::widget::{column, row};
 
 const PASTE_KEYS: [&str; 3] = ["ctrl+v", "ctrl+shift+v", "shift+insert"];
 /// (config value, label)
-const LANGUAGES: [(&str, &str); 8] =
-    [("auto", "Auto"), ("de", "Deutsch"), ("en", "English"), ("cs", "Čeština"), ("fr", "Français"), ("it", "Italiano"), ("ja", "日本語"), ("tr", "Türkçe")];
+const LANGUAGES: [(&str, &str); 9] = [
+    ("auto", "Auto"),
+    ("de", "Deutsch"),
+    ("en", "English"),
+    ("cs", "Čeština"),
+    ("fr", "Français"),
+    ("it", "Italiano"),
+    ("ja", "日本語"),
+    ("tr", "Türkçe"),
+    ("es", "Español"),
+];
 const MAX_ITEMS: [usize; 5] = [25, 50, 100, 200, 500];
 
 #[derive(Clone, Debug)]

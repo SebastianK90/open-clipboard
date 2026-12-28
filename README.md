@@ -2,7 +2,7 @@
 
 A fast, lightweight clipboard history (**Win+Alt+V** on Windows / **Meta+V** on Linux) and emoji picker (**Win+Alt+.** on Windows / **Meta+.** on Linux) written in Rust for **Windows** and **Linux** (KDE Plasma Wayland, GNOME 48+ Wayland, and Cinnamon/X11).
 
-Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **7 languages** (English, German, Czech, French, Italian, Japanese, and Turkish).
+Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mode, system accent colors, and UI support for **8 languages** (English, German, Czech, French, Italian, Japanese, Turkish, and Spanish).
 
 ---
 
@@ -92,7 +92,7 @@ Open Settings in any of three ways:
 | **Shortcuts** | Customize both global shortcuts (*Change*, then press your combination; it needs Ctrl, Alt or Win unless it is a function key). On Wayland, *"Change in system"* opens your desktop's shortcut dialog. |
 | **Paste** | Toggle **Auto-paste** into the previous app, toggle **Reopen panel after inserting** *(off by default)*, choose **Paste keys** (`ctrl+v`, `ctrl+shift+v` for terminals, or `shift+insert`), and on Wayland re-request paste permission if needed. |
 | **History** | Toggle **Keep history after restart** *(off by default; pinned items are always kept)* and set **Max. entries** for unpinned items. |
-| **Appearance** | Choose the UI **Language** (*Auto* follows your system language; supports English, German, Czech, French, Italian, Japanese, Turkish) and **Window position** (*Input field* by default, called *Active window* on Linux; *Mouse position*, *Centered*, *System tray*, or *Last position*). Theme and accent color follow the OS automatically. |
+| **Appearance** | Choose the UI **Language** (*Auto* follows your system language; supports English, German, Czech, French, Italian, Japanese, Turkish, Spanish) and **Window position** (*Input field* by default, called *Active window* on Linux; *Mouse position*, *Centered*, *System tray*, or *Last position*). Theme and accent color follow the OS automatically. |
 | **GIFs** | Pick the primary provider (**GIPHY** or **KLIPY**), save or delete API keys (stored in your OS keyring), and configure per-provider **Max. requests** and **Time window**. |
 
 ---

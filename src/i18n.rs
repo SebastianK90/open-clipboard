@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Language codes; the index is the column order: de, en inline, the rest in strings.tsv.
-pub const CODES: [&str; 7] = ["de", "en", "cs", "fr", "it", "ja", "tr"];
+pub const CODES: [&str; 8] = ["de", "en", "cs", "fr", "it", "ja", "tr", "es"];
 
 static LANG: AtomicUsize = AtomicUsize::new(1);
 
@@ -49,7 +49,7 @@ pub fn t(de: &'static str, en: &'static str) -> &'static str {
 #[cfg(windows)]
 fn system_lang() -> String {
     let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff;
-    // Primary language ids: 0x07 German, 0x05 Czech, 0x0c French, 0x10 Italian, 0x11 Japanese, 0x1f Turkish.
+    // Primary language ids: 0x07 German, 0x05 Czech, 0x0c French, 0x10 Italian, 0x11 Japanese, 0x1f Turkish, 0x0a Spanish.
     match id {
         0x07 => "de",
         0x05 => "cs",
@@ -57,6 +57,7 @@ fn system_lang() -> String {
         0x10 => "it",
         0x11 => "ja",
         0x1f => "tr",
+        0x0a => "es",
         _ => "en",
     }
     .into()
@@ -88,6 +89,8 @@ mod tests {
         assert_eq!(super::t("Speichern", "Save"), "保存");
         super::set("tr");
         assert_eq!(super::t("Speichern", "Save"), "Kaydet");
+        super::set("es");
+        assert_eq!(super::t("Speichern", "Save"), "Guardar");
         super::set("en");
     }
 

@@ -610,7 +610,7 @@ fn parse_blocks(src: &'static str, sep: char, kind: Kind, out: &mut Vec<Entry>) 
     }
 }
 
-/// Emoji names from Unicode CLDR: "emoji<TAB>de<TAB>en<TAB>cs<TAB>fr<TAB>it<TAB>ja<TAB>tr", keys without U+FE0F.
+/// Emoji names from Unicode CLDR: "emoji<TAB>de<TAB>en<TAB>cs<TAB>fr<TAB>it<TAB>ja<TAB>tr<TAB>es", keys without U+FE0F.
 const EMOJI_NAMES: &str = include_str!("emoji_names.tsv");
 
 /// The emoji's name in the UI language (shown as tooltip, like Win+.).
@@ -756,6 +756,8 @@ mod order_tests {
         assert_eq!(super::name("❤️"), Some("rotes Herz"));
         crate::i18n::set("tr");
         assert_eq!(super::name("❤️"), Some("kırmızı kalp"));
+        crate::i18n::set("es");
+        assert_eq!(super::name("❤️"), Some("corazón rojo"));
         crate::i18n::set("en");
         let order = super::EMOJI_ORDER.lines().filter(|l| !l.is_empty());
         assert!(order.clone().all(|e| super::name(e).is_some()), "{:?}", order.filter(|e| super::name(e).is_none()).collect::<Vec<_>>());
