@@ -194,6 +194,7 @@ fn klipy_locale(lang: &str) -> (&'static str, &'static str) {
         "fr" => ("fr_FR", "fr"),
         "it" => ("it_IT", "it"),
         "ja" => ("ja_JP", "jp"),
+        "tr" => ("tr_TR", "tr"),
         _ => ("en_US", "us"),
     }
 }
