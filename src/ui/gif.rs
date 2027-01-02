@@ -95,11 +95,17 @@ impl App {
                 push_front(&mut self.gif_recent, g.clone(), |a, b| a.id == b.id);
                 let _ = crate::config::write_atomic(&recent_gifs_path(), &serde_json::to_vec(&self.gif_recent).unwrap_or_default(), true);
                 self.gif_status = Some(t("GIF wird geladen …", "Loading GIF …").into());
-                Task::perform(gifs::download(g), Message::GifReady)
+                self.gif_pick += 1;
+                let pick = self.gif_pick;
+                Task::perform(gifs::download(g), move |r| Message::GifReady(pick, r))
             }
-            Message::GifReady(r) => match r {
+            // The user closed the panel, left the tab or picked another GIF: pasting now would hit whatever has the focus.
+            Message::GifReady(pick, _) if pick != self.gif_pick || self.window.is_none() || self.tab != Tab::Gif => Task::none(),
+            Message::GifReady(_, r) => match r {
                 Ok((path, bytes)) => {
+                    self.gif_pick += 1;
                     self.gif_status = None;
+                    cancel_restore();
                     clip::set_gif(&path, bytes);
                     self.paste_and_reopen()
                 }

@@ -15,14 +15,10 @@ const MAX_IMAGE_DIM: usize = 8192;
 
 impl ClipboardHandler for Handler {
     fn on_clipboard_change(&mut self) -> CallbackResult {
-        if excluded() {
-            events::send(AppEvent::ClipboardHidden);
-            return CallbackResult::Next;
-        }
-        if let Some(c) = read(&mut self.0)
-            && !super::take_ignored(c.hash64())
-        {
-            events::send(AppEvent::Clipboard(c));
+        match read_unless(excluded, || read(&mut self.0)) {
+            Err(Hidden) => events::send(AppEvent::ClipboardHidden),
+            Ok(Some(c)) if !super::take_ignored(c.hash64()) => events::send(AppEvent::Clipboard(c)),
+            Ok(_) => {}
         }
         CallbackResult::Next
     }
@@ -31,6 +27,19 @@ impl ClipboardHandler for Handler {
         eprintln!("open-clipboard: clipboard watch error: {e}");
         CallbackResult::Next
     }
+}
+
+/// The clipboard holds a password.
+#[derive(Debug, PartialEq)]
+struct Hidden;
+
+/// Checks before and after reading: a password manager may have replaced the content in between.
+fn read_unless(excluded: impl Fn() -> bool, read: impl FnOnce() -> Option<Content>) -> Result<Option<Content>, Hidden> {
+    if excluded() {
+        return Err(Hidden);
+    }
+    let content = read();
+    if content.is_some() && excluded() { Err(Hidden) } else { Ok(content) }
 }
 
 fn read(cb: &mut Clipboard) -> Option<Content> {
@@ -80,10 +89,10 @@ fn excluded() -> bool {
     }
 }
 
-/// X11: KDE's password manager hint, as on Wayland (see clip/wayland.rs).
+/// X11: KDE's password manager hint, as on Wayland (see clip/wayland.rs). No answer counts as a password.
 #[cfg(target_os = "linux")]
 fn excluded() -> bool {
-    x11_has_target("x-kde-passwordManagerHint").unwrap_or(false)
+    x11_has_target("x-kde-passwordManagerHint").unwrap_or(true)
 }
 
 /// Asks the CLIPBOARD owner for its TARGETS and looks for `name` (1 s timeout).
@@ -199,6 +208,24 @@ pub fn put(p: Put) {
     }
 }
 
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn a_password_that_arrives_while_reading_is_dropped() {
+        let text = || Some(Content::Text { text: "x".into(), html: None });
+        for (before, after, expected) in [(true, true, Err(Hidden)), (false, true, Err(Hidden)), (false, false, Ok(text()))] {
+            let hidden = std::cell::Cell::new(before);
+            let read = || {
+                hidden.set(after);
+                text()
+            };
+            assert_eq!(read_unless(|| hidden.get(), read), expected);
+        }
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     /// Needs an X server (e.g. `xvfb-run cargo test`); skipped without DISPLAY.
@@ -230,5 +257,7 @@ mod tests {
             }
         }
         assert_eq!(check.join().unwrap(), Some(true));
+        // An owner that does not answer: nobody knows whether it is a password.
+        assert!(super::excluded());
     }
 }

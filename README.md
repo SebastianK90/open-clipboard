@@ -32,7 +32,7 @@ Styled after the Windows 11 *"Emoji and more"* panel, with native light/dark mod
 
 ### Emoji, GIF, Kaomoji & Symbols Panel
 - Six tabs matching Windows 11: **Home**, **Emoji**, **GIF**, **Kaomoji** `;-)`, **Symbols** `Ω`, and **Clipboard**.
-- **Unified search** across emoji, kaomoji, and symbols (`heart`, `cat`, `party`, `euro`, `arrow`, …) with localized tooltips.
+- **Unified search** across emoji, kaomoji, and symbols (`heart`, `cat`, `party`, `euro`, `arrow`, …) in English and in the UI language, with localized tooltips.
 - **Recently used** section, **6 skin tones**, and **remembers your last tab, category, and scroll position** when reopened.
 - **Missing glyphs hidden** automatically (no empty tofu boxes).
 - **Flags on Windows & Linux**: includes a bundled Noto Color Emoji flag atlas on Windows so flags display cleanly inside the picker. *(Note: Windows' system font Segoe UI Emoji omits country flags, so apps like Notepad or Notepad++ display two-letter country codes like `DE`, while apps with their own emoji sets such as Discord, Slack, Telegram, WhatsApp, or Firefox render the full flag.)*

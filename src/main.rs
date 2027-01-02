@@ -163,15 +163,33 @@ pub(crate) mod integration {
         )
     }
 
+    /// The desktop entry with its `Exec=` replaced.
+    #[cfg(target_os = "linux")]
+    fn with_exec(entry: &str, exec: &str) -> String {
+        entry.lines().map(|l| if l.starts_with("Exec=") { format!("Exec={exec}\n") } else { format!("{l}\n") }).collect()
+    }
+
+    /// Whether the desktop's settings left the autostart entry switched on.
+    #[cfg(target_os = "linux")]
+    fn entry_enabled(entry: &str) -> bool {
+        !entry.lines().any(|l| matches!(l.replace(' ', "").as_str(), "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
+    }
+
     #[cfg(target_os = "linux")]
     pub fn install(cfg: &crate::config::Config) {
         if let Some(dir) = dirs::data_dir().map(|d| d.join("applications")) {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join(format!("{}.desktop", crate::portal::APP_ID)), desktop_entry(false));
         }
-        // Keep the autostart entry pointing at the current AppImage location.
-        if let Some(p) = autostart_path().filter(|p| p.exists()) {
-            let _ = std::fs::write(p, desktop_entry(true));
+        // Keep the autostart entry pointing at the current AppImage location, and the rest as the
+        // desktop's own settings may have changed it (switched off, delayed).
+        if let Some(p) = autostart_path()
+            && let Ok(old) = std::fs::read_to_string(&p)
+        {
+            let new = with_exec(&old, &desktop_exec_escape(&exe()));
+            if new != old {
+                let _ = std::fs::write(p, new);
+            }
         }
         sync_kwin_position(cfg.window_position, (cfg.width, cfg.height), None);
     }
@@ -698,7 +716,7 @@ pub(crate) mod integration {
 
     #[cfg(target_os = "linux")]
     pub fn autostart_enabled() -> bool {
-        autostart_path().is_some_and(|p| p.exists())
+        autostart_path().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|e| entry_enabled(&e))
     }
 
     #[cfg(target_os = "linux")]
@@ -750,6 +768,18 @@ pub(crate) mod integration {
             };
             RegCloseKey(h);
             if r == 0 || !on { Ok(()) } else { Err(format!("error {r}")) }
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn autostart_switched_off_by_the_desktop_stays_off() {
+        let on = desktop_entry(true);
+        assert!(entry_enabled(&on));
+        for off in [on.replace("enabled=true", "enabled=false"), format!("{on}Hidden=true\n")] {
+            let moved = with_exec(&off, "\"/new/app\"");
+            assert!(!entry_enabled(&moved));
+            assert!(moved.contains("\nExec=\"/new/app\"\n") && !moved.contains(&desktop_exec_escape(&exe())), "{moved}");
         }
     }
 

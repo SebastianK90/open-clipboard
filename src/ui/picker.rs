@@ -3,7 +3,7 @@
 use super::Tab;
 use crate::catalog::{self, EMOJI_GROUPS, Entry, KAOMOJI_GROUPS, Kind, SYMBOL_GROUPS};
 use crate::history::{self, Content};
-use crate::i18n::t;
+use crate::i18n::{fold, t};
 
 const MAX_RESULTS: usize = 400;
 
@@ -55,7 +55,7 @@ pub(super) fn group_name(kind: Kind, g: usize) -> &'static str {
 /// What the picker tabs show, as titled sections, in display order (also the keyboard order).
 pub(super) fn sections(tab: Tab, group: usize, query: &str, recent: &[String]) -> Vec<Section> {
     let cat = catalog::get();
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let words: Vec<String> = fold(query).split_whitespace().map(str::to_owned).collect();
     let all = |k: Kind| cat.entries.iter().filter(move |e| e.kind == k);
     let recent = |k: Kind| recent_entries(recent).into_iter().filter(|e| e.kind == k).collect::<Vec<_>>();
     if !words.is_empty() {
@@ -129,10 +129,10 @@ pub(super) fn row_visible(y: f32, h: f32, scroll: f32, view_h: f32) -> bool {
 }
 
 pub(super) fn history_view_items<'a>(items: &'a [history::Item], query: &str) -> Vec<&'a history::Item> {
-    let q = query.to_lowercase();
+    let q = fold(query);
     items
         .iter()
-        .filter(|i| q.is_empty() || matches!(&i.content, Content::Text { text, .. } if text.to_lowercase().contains(&q)))
+        .filter(|i| q.is_empty() || matches!(&i.content, Content::Text { text, .. } if fold(text).contains(&q)))
         .collect()
 }
 
@@ -224,9 +224,10 @@ mod tests {
     #[test]
     fn clipboard_search_is_case_insensitive() {
         let item = |id, text: &str| history::Item { id, content: Content::Text { text: text.into(), html: None }, pinned: false, time: 0, hash: id };
-        let items = [item(1, "Hello World"), item(2, "other")];
-        assert_eq!(history_view_items(&items, "").len(), 2);
+        let items = [item(1, "Hello World"), item(2, "other"), item(3, "İstanbul")];
+        assert_eq!(history_view_items(&items, "").len(), 3);
         assert_eq!(history_view_items(&items, "WORLD").iter().map(|i| i.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(history_view_items(&items, "istanbul").iter().map(|i| i.id).collect::<Vec<_>>(), [3]);
         assert!(history_view_items(&items, "nope").is_empty());
     }
 }

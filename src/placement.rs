@@ -43,7 +43,6 @@ impl Focus {
     }
 
     /// Picks the monitor to open on.
-    #[cfg(windows)]
     fn point(&self) -> Option<(i32, i32)> {
         self.anchor(u32::MAX).map(|a| (a.x, a.y)).or_else(|| self.window.map(center_of))
     }
@@ -313,29 +312,52 @@ mod win {
     }
 }
 
+/// X11: everything in screen pixels, except `saved` and the result of `compute`.
 #[cfg(target_os = "linux")]
 mod x11 {
     use super::*;
+    use iced::Size;
     use std::sync::Mutex;
 
-    #[derive(Clone, Copy)]
-    struct Req {
-        mode: WindowPosition,
-        focus: Focus,
-        work_area: Option<WorkArea>,
+    #[derive(Clone, Debug)]
+    pub(super) struct Req {
+        pub mode: WindowPosition,
+        pub saved: Option<Point>,
+        pub focus: Focus,
+        /// The primary monitor first; winit measures the position from its corner, in its scale.
+        pub monitors: Vec<WorkArea>,
+        /// Spans all monitors, without the panels at the edges.
+        pub work_area: Option<WorkArea>,
     }
 
     static REQ: Mutex<Option<Req>> = Mutex::new(None);
 
-    fn query_x11() -> (Focus, Option<WorkArea>) {
+    /// The monitors as winit lists them: the primary one, else the first, comes first.
+    fn monitors(conn: &impl x11rb::connection::Connection, root: u32) -> Option<Vec<WorkArea>> {
+        use x11rb::protocol::randr::ConnectionExt as _;
+        let crtcs = conn.randr_get_screen_resources_current(root).ok()?.reply().ok()?.crtcs;
+        let primary = conn.randr_get_output_primary(root).ok()?.reply().ok()?.output;
+        let mut found: Vec<_> = crtcs
+            .iter()
+            .filter_map(|c| conn.randr_get_crtc_info(*c, x11rb::CURRENT_TIME).ok()?.reply().ok())
+            .filter(|c| c.width > 0 && c.height > 0 && !c.outputs.is_empty())
+            .map(|c| (c.outputs[0] != primary, WorkArea { x: c.x.into(), y: c.y.into(), width: c.width.into(), height: c.height.into() }))
+            .collect();
+        found.sort_by_key(|m| m.0);
+        Some(found.into_iter().map(|m| m.1).collect())
+    }
+
+    fn query_x11(mode: WindowPosition, saved: Option<Point>) -> Req {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::*;
+        let mut req = Req { mode, saved, focus: Focus::default(), monitors: Vec::new(), work_area: None };
         let Ok((conn, screen)) = x11rb::connect(None) else {
-            return (Focus::default(), None);
+            return req;
         };
         let root = conn.setup().roots[screen].root;
-        let cursor = conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).map(|r| (i32::from(r.root_x), i32::from(r.root_y)));
-        let work_area = conn
+        req.monitors = monitors(&conn, root).unwrap_or_default();
+        req.focus.cursor = conn.query_pointer(root).ok().and_then(|c| c.reply().ok()).map(|r| (i32::from(r.root_x), i32::from(r.root_y)));
+        req.work_area = conn
             .intern_atom(false, b"_NET_WORKAREA")
             .ok()
             .and_then(|c| c.reply().ok())
@@ -346,7 +368,7 @@ mod x11 {
                 Some(WorkArea { x: v.next()? as i32, y: v.next()? as i32, width: v.next()?, height: v.next()? })
             })
             .filter(|a| a.width > 0 && a.height > 0);
-        let window = conn
+        req.focus.window = conn
             .intern_atom(false, b"_NET_ACTIVE_WINDOW")
             .ok()
             .and_then(|c| c.reply().ok())
@@ -359,36 +381,58 @@ mod x11 {
                 let p = conn.translate_coordinates(w, root, 0, 0).ok()?.reply().ok()?;
                 Some(WorkArea { x: p.dst_x.into(), y: p.dst_y.into(), width: g.width.into(), height: g.height.into() })
             });
-        (Focus { field: None, window, cursor }, work_area)
+        req
     }
 
     pub fn window_position(mode: WindowPosition, saved: Option<Point>) -> window::Position {
-        match mode {
-            WindowPosition::Centered => return window::Position::Centered,
-            WindowPosition::Last => return saved.map_or(window::Position::Centered, window::Position::Specific),
-            WindowPosition::Focus | WindowPosition::Mouse | WindowPosition::Tray => {}
+        if mode == WindowPosition::Centered || (mode == WindowPosition::Last && saved.is_none()) {
+            return window::Position::Centered;
         }
-        let (focus, work_area) = query_x11();
-        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(Req { mode, focus, work_area });
-        window::Position::SpecificWith(|win, screen| {
-            let Some(req) = *REQ.lock().unwrap_or_else(|e| e.into_inner()) else {
-                return Point::ORIGIN;
-            };
-            let area = req.work_area.unwrap_or(WorkArea {
-                x: 0,
-                y: 0,
-                width: screen.width.round().max(1.0) as u32,
-                height: (screen.height - if req.mode == WindowPosition::Tray { 48.0 } else { 0.0 }).round().max(1.0) as u32,
-            });
-            let anchor = if req.mode == WindowPosition::Mouse { req.focus.cursor } else { None };
-            let size = (win.width.round().max(1.0) as u32, win.height.round().max(1.0) as u32);
-            let (x, y) = if req.mode == WindowPosition::Focus {
-                place_at_focus(req.focus, area, size, 12)
-            } else {
-                place_panel(req.mode, anchor, area, size, TrayCorner::BottomRight, 12)
-            };
-            Point::new(x as f32, y as f32)
+        *REQ.lock().unwrap_or_else(|e| e.into_inner()) = Some(query_x11(mode, saved));
+        window::Position::SpecificWith(|win, screen| match &*REQ.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(req) => compute(req, win, screen),
+            None => Point::ORIGIN,
         })
+    }
+
+    fn distance((x, y): (i32, i32), a: &WorkArea) -> i64 {
+        let d = |p: i32, start: i32, len: u32| i64::from(p) - i64::from(p).clamp(i64::from(start), i64::from(start) + i64::from(len) - 1);
+        d(x, a.x, a.width).pow(2) + d(y, a.y, a.height).pow(2)
+    }
+
+    fn overlap(a: WorkArea, b: WorkArea) -> Option<WorkArea> {
+        let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+        let width = (a.x + a.width as i32).min(b.x + b.width as i32) - x;
+        let height = (a.y + a.height as i32).min(b.y + b.height as i32) - y;
+        (width > 0 && height > 0).then_some(WorkArea { x, y, width: width as u32, height: height as u32 })
+    }
+
+    /// Position relative to the primary monitor, in logical points, as winit expects it. `win` is the
+    /// panel's and `screen` the primary monitor's logical size.
+    /// shortcut: one scale for all monitors (true with Xft.dpi set, as desktops do); ask winit per monitor if that matters.
+    pub(super) fn compute(req: &Req, win: Size, screen: Size) -> Point {
+        let whole = WorkArea { x: 0, y: 0, width: screen.width.round().max(1.0) as u32, height: screen.height.round().max(1.0) as u32 };
+        let primary = req.monitors.first().copied().unwrap_or(whole);
+        let scale = if screen.width > 0.0 { primary.width as f32 / screen.width } else { 1.0 };
+        let px = |v: f32| (v * scale).round() as i32;
+        let anchor = match req.mode {
+            WindowPosition::Mouse => req.focus.cursor,
+            WindowPosition::Last => req.saved.map(|s| (px(s.x), px(s.y))),
+            _ => None,
+        };
+        let point = if req.mode == WindowPosition::Focus { req.focus.point() } else { anchor };
+        let monitor = point.and_then(|p| req.monitors.iter().min_by_key(|m| distance(p, m))).copied().unwrap_or(primary);
+        let mut area = req.work_area.and_then(|w| overlap(monitor, w)).unwrap_or(monitor);
+        if req.work_area.is_none() && req.mode == WindowPosition::Tray {
+            area.height = area.height.saturating_sub(px(48.0) as u32).max(1);
+        }
+        let size = (px(win.width).max(1) as u32, px(win.height).max(1) as u32);
+        let (x, y) = if req.mode == WindowPosition::Focus {
+            place_at_focus(req.focus, area, size, px(12.0))
+        } else {
+            place_panel(req.mode, anchor, area, size, TrayCorner::BottomRight, px(12.0))
+        };
+        Point::new((x - primary.x) as f32 / scale, (y - primary.y) as f32 / scale)
     }
 }
 
@@ -433,6 +477,34 @@ mod tests {
         assert_eq!(place_panel(WindowPosition::Last, Some((-1700, 120)), area, size, TrayCorner::BottomRight, 12), (-1700, 120));
         assert_eq!(place_panel(WindowPosition::Last, Some((-2500, 999)), area, size, TrayCorner::BottomRight, 12), (-1920, 640));
         assert_eq!(place_panel(WindowPosition::Last, None, area, size, TrayCorner::BottomRight, 12), (-1140, 320));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn x11_positions_follow_the_scale_and_stay_on_a_monitor() {
+        use iced::Size;
+        let area = |x, y, width, height| WorkArea { x, y, width, height };
+        let at = |mode, saved: Option<(f32, f32)>, cursor, monitors: &[WorkArea], work_area, scale: f32| {
+            let saved = saved.map(|(x, y)| Point::new(x, y));
+            let req = x11::Req { mode, saved, focus: Focus { cursor, ..Default::default() }, monitors: monitors.to_vec(), work_area };
+            let screen = Size::new(monitors[0].width as f32 / scale, monitors[0].height as f32 / scale);
+            let p = x11::compute(&req, Size::new(360.0, 400.0), screen);
+            (p.x, p.y)
+        };
+        use WindowPosition::{Last, Mouse, Tray};
+        let one = [area(0, 0, 2560, 1600)];
+        // The mouse at pixel 600,100 is the point 300,50 at scale 2, whatever the mode that uses it.
+        assert_eq!(at(Mouse, None, Some((600, 100)), &one, None, 2.0), (300.0, 50.0));
+        assert_eq!(at(WindowPosition::Focus, None, Some((600, 100)), &one, None, 2.0), (300.0, 62.0));
+        // The panel is twice as large in pixels: bottom right corner, above a taskbar of 80 pixels.
+        assert_eq!(at(Tray, None, None, &one, Some(area(0, 0, 2560, 1520)), 2.0), (1280.0 - 360.0 - 12.0, 760.0 - 400.0 - 12.0));
+        // Remembered positions stay as they are, unless their monitor is gone.
+        assert_eq!(at(Last, Some((100.0, 50.0)), None, &one, None, 2.0), (100.0, 50.0));
+        assert_eq!(at(Last, Some((5000.0, 5000.0)), None, &one, None, 1.0), (2200.0, 1200.0));
+        // Primary monitor on the right: positions count from its corner.
+        let two = [area(1920, 0, 2560, 1440), area(0, 0, 1920, 1080)];
+        assert_eq!(at(Mouse, None, Some((2000, 100)), &two, None, 1.0), (80.0, 100.0));
+        assert_eq!(at(Last, Some((100.0, 900.0)), None, &two, None, 1.0), (100.0 - 1920.0, 680.0));
     }
 
     #[cfg(target_os = "linux")]

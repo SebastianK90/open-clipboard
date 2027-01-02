@@ -36,8 +36,14 @@ const GIF_KEY_INPUT: Id = Id::new("gif_key");
 const RATE_MAX_INPUT: Id = Id::new("rate_max");
 const RATE_WIN_INPUT: Id = Id::new("rate_win");
 const LIST: Id = Id::new("list");
-/// Bumped on every emoji insert or new clipboard copy so stale 400ms restore timers cancel.
+/// Bumped on every insert, pick or new clipboard copy so stale 400ms restore timers cancel.
 static RESTORE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Call before putting something new on the clipboard; returns the new generation.
+fn cancel_restore() -> u64 {
+    RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 const CATS: Id = Id::new("cats");
 const MAX_RECENT: usize = 32;
 
@@ -108,7 +114,8 @@ pub enum Message {
     GifAnim(String, Anim),
     GifSearch(u64),
     GifPick(usize),
-    GifReady(Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
+    /// Number of the pick (`gif_pick`), downloaded file.
+    GifReady(u64, Result<(std::path::PathBuf, std::sync::Arc<[u8]>), String>),
     Tick,
     Pasted(Option<String>),
     SettingsPaste(u8, String),
@@ -171,6 +178,8 @@ pub struct App {
     gif_recent: Vec<Gif>,
     /// Bumped on every request, so late answers to old searches are dropped.
     gif_gen: u64,
+    /// Bumped on every GIF pick and new window, so a download that ends too late is not pasted.
+    gif_pick: u64,
     gif_start: std::time::Instant,
     /// When the "…" actions of `menu` were opened (they slide in).
     menu_at: std::time::Instant,
@@ -267,6 +276,7 @@ impl App {
             gif_anims: HashMap::new(),
             gif_recent,
             gif_gen: 0,
+            gif_pick: 0,
             gif_start: std::time::Instant::now(),
             menu_at: std::time::Instant::now(),
             dragging: false,
@@ -383,6 +393,7 @@ impl App {
     /// Opens the window without resetting tab, category or search (used after an emoji insert).
     fn show(&mut self, position: window::Position, reopen: bool) -> Task<Message> {
         self.look = crate::system::look();
+        self.gif_pick += 1;
         paste::remember_target();
         self.focused_once = false;
         self.dragging = false;
@@ -485,6 +496,7 @@ impl App {
     fn pick(&mut self, id: u64, plain: bool) -> Task<Message> {
         let Some(item) = self.history.get(id) else { return Task::none() };
         let content = item.content.clone();
+        cancel_restore();
         clip::set(&content, plain);
         self.last_clip = Some(match &content {
             Content::Text { text, .. } if plain => Content::Text { text: text.clone(), html: None },
@@ -518,6 +530,7 @@ impl App {
             return Task::none();
         }
         let text = std::mem::take(&mut self.pending);
+        cancel_restore();
         clip::set(&Content::Text { text, html: None }, false);
         self.paste_and_reopen()
     }
@@ -549,7 +562,7 @@ impl App {
             self.gif_anims = anims;
         }
         let previous = self.last_clip.clone();
-        let restore_gen = RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let restore_gen = cancel_restore();
         let (keys, delay, reopen) = (self.cfg.paste_keys.clone(), self.cfg.paste_delay_ms, self.cfg.reopen_after_insert);
         // Hide so the target app gets focus and the paste; reopen on the same tab if enabled.
         close.chain(Task::future(async move {
@@ -649,7 +662,7 @@ impl App {
                 task.chain(Task::batch(load))
             }
             Message::App(AppEvent::Clipboard(c)) => {
-                RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                cancel_restore();
                 self.last_clip = Some(c.clone());
                 if !self.cfg.clipboard_enabled {
                     return Task::none();
@@ -674,7 +687,7 @@ impl App {
             }
             Message::App(AppEvent::ClipboardHidden) => {
                 // A password must neither be put back later nor be overwritten by a pending restore.
-                RESTORE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                cancel_restore();
                 self.last_clip = None;
                 Task::none()
             }
@@ -868,7 +881,7 @@ impl App {
             | Message::GifList(..)
             | Message::GifAnim(..)
             | Message::GifPick(_)
-            | Message::GifReady(_)) => self.gif_update(m),
+            | Message::GifReady(..)) => self.gif_update(m),
             Message::Tick => Task::none(),
             Message::Pasted(Some(text)) => {
                 let text = text.trim_end_matches(['\r', '\n']).to_string();
@@ -1274,7 +1287,7 @@ mod tests {
     #[test]
     fn debug_log_skips_content() {
         let gif: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GIF89a"[..]);
-        assert!(!loggable(&Message::GifReady(Ok((std::path::PathBuf::from("/tmp/a.gif"), gif)))));
+        assert!(!loggable(&Message::GifReady(1, Ok((std::path::PathBuf::from("/tmp/a.gif"), gif)))));
         assert!(!loggable(&Message::Insert("🙂", false)));
         assert!(!loggable(&Message::Query("secret".into())));
         assert!(!loggable(&Message::GifKeyInput("key".into())));
@@ -1443,6 +1456,44 @@ mod tests {
         assert!(a.gif_anims.is_empty());
         let _ = a.update(anim());
         assert!(a.gif_anims.is_empty(), "downloads that finish after closing are dropped");
+    }
+
+    #[test]
+    fn a_gif_is_only_pasted_into_the_panel_it_was_picked_in() {
+        let mut a = app(Tab::Gif, &[]);
+        a.cfg.auto_paste = false;
+        a.gif_list = vec![Gif { id: "a".into(), ..Default::default() }];
+        let ready = |pick| Message::GifReady(pick, Ok((std::path::PathBuf::from("/tmp/a.gif"), Vec::new().into())));
+        let pick = |a: &mut App| {
+            a.window = Some(window::Id::unique());
+            a.tab = Tab::Gif;
+            let _ = a.update(Message::GifPick(0));
+            a.gif_pick
+        };
+        // Taking the GIF closes the panel, dropping it leaves the panel as it is.
+        let old = pick(&mut a);
+        let new = pick(&mut a);
+        let _ = a.update(ready(old));
+        assert!(a.window.is_some(), "another GIF was picked since");
+        a.tab = Tab::Clipboard;
+        let _ = a.update(ready(new));
+        assert!(a.window.is_some(), "the tab was left");
+        a.tab = Tab::Gif;
+        let _ = a.update(ready(new));
+        assert!(a.window.is_none());
+        let closed = pick(&mut a);
+        let _ = a.close();
+        let _ = a.show(window::Position::Centered, false);
+        let _ = a.update(ready(closed));
+        assert!(a.window.is_some(), "the panel was closed and opened again");
+    }
+
+    #[test]
+    fn picking_an_entry_cancels_a_pending_restore() {
+        let mut a = app(Tab::Clipboard, &["one"]);
+        let pending = cancel_restore();
+        let _ = a.pick(a.history.items[0].id, false);
+        assert!(RESTORE_GEN.load(std::sync::atomic::Ordering::Relaxed) > pending);
     }
 
     #[test]
