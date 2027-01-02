@@ -10,16 +10,17 @@ Because a clipboard manager sees almost everything you copy, `open-clipboard` is
 - **Password manager exclusion**: clipboard entries flagged as sensitive by password managers (KeePass, Bitwarden, 1Password, etc.) are skipped immediately and never stored in RAM or on disk:
   - **Windows**: `ExcludeClipboardContentFromMonitorProcessing` and `Clipboard Viewer Ignore`
   - **Linux (Wayland & X11)**: `x-kde-passwordManagerHint`
+  - On Windows and X11 the mark is checked before and after reading; on X11, a clipboard owner that doesn't answer the check counts as a password manager.
 - **Ephemeral history by default**: `persist_history` is **off** by default — unpinned clipboard entries live only in memory and are discarded on exit. Only explicitly pinned entries are saved unless you opt in to persisting the full history.
-- **Safe clipboard restore**: when inserting an emoji, `open-clipboard` restores the clipboard content it last saw afterward, using a generation counter (`RESTORE_GEN`) so a newer copy made in the meantime is never overwritten. If the last copy came from a password manager, nothing is restored, so the secret is never put back.
+- **Safe clipboard restore**: when inserting an emoji, `open-clipboard` restores the clipboard content it last saw afterward, using a generation counter (`RESTORE_GEN`) so a newer copy or pick made in the meantime is never overwritten. If the last copy came from a password manager, nothing is restored, so the secret is never put back.
 
 ### 2. Data at Rest & Credential Storage
-- **OS credential store for API keys**: GIPHY and KLIPY API keys are stored exclusively in the operating system's credential manager via `keyring` (**Windows Credential Manager** on Windows; **Secret Service / KWallet / GNOME Keyring** on Linux). Keys are never written to `config.json` and are never displayed again in plain text in the UI.
+- **OS credential store for API keys**: GIPHY and KLIPY API keys are stored exclusively in the operating system's credential manager via `keyring-core` (**Windows Credential Manager** on Windows; **Secret Service / KWallet / GNOME Keyring** on Linux). Keys are never written to `config.json` and are never displayed again in plain text in the UI.
 - **Windows DPAPI encryption (fail-closed)**: on Windows, `history.bin` is encrypted per-user with the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData` with `CRYPTPROTECT_UI_FORBIDDEN` and an `OCDP` header). Legacy unencrypted files are migrated automatically on the next save; if DPAPI encryption ever fails, `open-clipboard` logs an error and refuses to fall back to plaintext.
 - **Restrictive Unix permissions & atomic writes**:
   - Data directory (`~/.local/share/open-clipboard/`): created and enforced as `0700` (owner-only).
   - Sensitive files (`history.bin`, `portal-restore-token`, `recent.json`, `recent_gifs.json`, `gif_rate_limits.json`): written atomically via temporary file + `fsync` + `rename` and created directly with `0600` permissions (`OpenOptionsExt::mode(0o600)`) on Unix. `config.json` is also written atomically.
-- **Unreadable history**: if `history.bin` cannot be read (DPAPI failure, format change), it is moved aside as `history.bin.bak-<unix time>` instead of being overwritten; the two newest backups are kept.
+- **Unreadable history**: if `history.bin` cannot be read (DPAPI failure, format change), it is moved aside as `history.bin.bak-<unix time>` instead of being overwritten; the two newest backups are kept. A `history.bin` or `config.json` that can't even be opened (locked, missing permissions) is moved aside the same way before the first save.
 - **Ordered atomic writes**: history snapshots are written on a dedicated serialized writer thread with an explicit `flush()` on application exit to prevent concurrent write races or partially written files.
 
 ### 3. Local IPC Hardening

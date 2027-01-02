@@ -160,10 +160,52 @@ pub fn data_dir() -> PathBuf {
     d
 }
 
+/// Files that exist but could not be read at the start. They still hold the user's data, so the
+/// first write to one of them moves it aside (see `write_atomic`).
+static UNREAD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Reads one of our files. One that exists but can't be read is kept, see `UNREAD`.
+pub fn read_or_keep(path: &std::path::Path) -> Result<Vec<u8>, std::io::ErrorKind> {
+    // Windows: a backup program or virus scanner may hold the file for a moment.
+    let mut tries = 0;
+    loop {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(e.kind()),
+            Err(_) if tries < 4 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                eprintln!("open-clipboard: cannot read {}: {e}", path.display());
+                UNREAD.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_path_buf());
+                return Err(e.kind());
+            }
+        }
+    }
+}
+
+/// Moves a file that could not be read to `<name>.bak-<time>` before it would be overwritten.
+fn set_unread_aside(path: &std::path::Path) -> std::io::Result<()> {
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(i) = unread.iter().position(|p| p == path) else { return Ok(()) };
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut bak = path.as_os_str().to_owned();
+    bak.push(format!(".bak-{secs}"));
+    match std::fs::rename(path, &bak) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    eprintln!("open-clipboard: kept the unreadable {} as {}", path.display(), bak.display());
+    unread.swap_remove(i);
+    Ok(())
+}
+
 /// Writes `bytes` to `path` atomically via a sibling `.tmp` file.
 /// When `private` is true, creates the temp file with `0600` permissions on Unix right away.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
+    set_unread_aside(path)?;
     let tmp = path.with_extension("tmp");
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -215,7 +257,7 @@ impl Config {
 
     fn load_from(path: &std::path::Path) -> (Self, bool) {
         let mut save = false;
-        let mut c = match std::fs::read(path) {
+        let mut c = match read_or_keep(path) {
             Ok(b) => {
                 let mut c: Config = serde_json::from_slice(&b).unwrap_or_else(|e| {
                     // Kept aside, as the defaults are saved over config.json below.
@@ -241,10 +283,12 @@ impl Config {
                 }
                 c
             }
-            Err(_) => {
+            Err(std::io::ErrorKind::NotFound) => {
                 save = true;
                 Config::default()
             }
+            // Not a first start, and nothing to save until the user changes something.
+            Err(_) => return (Config::default(), false),
         };
         let show_welcome = !c.welcomed;
         if show_welcome {
@@ -280,6 +324,21 @@ mod tests {
         // The new config.json is valid, so the next start leaves the backup alone.
         super::Config::load_from(&path);
         assert_eq!(std::fs::read_to_string(dir.join("config.json.bak")).unwrap(), broken);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("oc-config-unread-{}", std::process::id()));
+        // A directory in the file's place: reading it fails on every system, also for root.
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(path.join("user data")).unwrap();
+        let (c, welcome) = super::Config::load_from(&path);
+        assert!(path.join("user data").exists() && !welcome, "loading leaves it alone");
+        c.save_to(&path);
+        assert!(path.is_file());
+        let kept = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("config.json.bak-")).unwrap();
+        assert!(kept.path().join("user data").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

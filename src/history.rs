@@ -127,7 +127,7 @@ impl History {
     }
 
     fn load_from(path: &std::path::Path, keep_unpinned: bool) -> Self {
-        let mut h: History = match std::fs::read(path) {
+        let mut h: History = match crate::config::read_or_keep(path) {
             Ok(raw) => match unprotect(raw).and_then(|b| postcard::from_bytes(&b).ok()) {
                 Some(h) => h,
                 None => {

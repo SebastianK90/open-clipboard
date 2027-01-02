@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 rustup target add x86_64-pc-windows-gnu
-cargo build --release --target x86_64-pc-windows-gnu
+cargo build --release --locked --target x86_64-pc-windows-gnu
 mkdir -p dist && cp target/x86_64-pc-windows-gnu/release/open-clipboard.exe dist/
 ls -l dist/open-clipboard.exe
 # Pack with UPX when installed (about 3.7 MB -> 1.2 MB).

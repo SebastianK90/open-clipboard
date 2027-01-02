@@ -46,6 +46,12 @@ pub fn t(de: &'static str, en: &'static str) -> &'static str {
     }
 }
 
+/// Lower case for searching. Turkish has four letters i: "İ" lower-cases to "i" plus a combining dot and
+/// "I" to "i" instead of "ı", so without this "istanbul" misses "İstanbul" and "ISPARTA" misses "Isparta".
+pub fn fold(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| *c != '\u{307}').map(|c| if c == 'ı' { 'i' } else { c }).collect()
+}
+
 #[cfg(windows)]
 fn system_lang() -> String {
     let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff;

@@ -1,6 +1,11 @@
 //! API keys live in the system credential store, never in config.json:
 //! Windows Credential Manager, or the Secret Service on Linux (KWallet, GNOME Keyring).
-use keyring::{Entry, Error};
+use keyring_core::api::CredentialStoreApi;
+use keyring_core::{Entry, Error};
+#[cfg(windows)]
+use windows_native_keyring_store::Store;
+#[cfg(not(windows))]
+use zbus_secret_service_keyring_store::Store;
 
 const SERVICE: &str = "open-clipboard";
 
@@ -18,7 +23,8 @@ async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T, Error> + Se
 }
 
 fn entry(name: &str) -> Result<Entry, Error> {
-    Entry::new(SERVICE, &format!("gif-{name}"))
+    // A new store each time, so a Secret Service that starts later is found without a restart.
+    Store::new()?.build(SERVICE, &format!("gif-{name}"), None)
 }
 
 /// Whether a key is stored (the key itself is never shown again).

@@ -2,7 +2,7 @@
 # Builds dist/open-clipboard-x86_64.AppImage. Needs appimagetool in PATH or $APPIMAGETOOL.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release
+cargo build --release --locked
 APPDIR=target/AppDir
 rm -rf "$APPDIR" && mkdir -p "$APPDIR/usr/bin" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" \

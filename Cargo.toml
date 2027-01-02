@@ -1,6 +1,6 @@
 [package]
 name = "open-clipboard"
-version = "0.1.58"
+version = "0.1.59"
 edition = "2024"
 description = "Fast cross-platform clipboard history manager inspired by Windows Win+V"
 license = "MIT"
@@ -17,6 +17,7 @@ emojis = "0.9"
 fontdb = "0.24"
 ttf-parser = "0.25"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+keyring-core = "1.1"
 
 [target.'cfg(windows)'.dependencies.enigo]
 version = "0.6"
@@ -35,10 +36,11 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast", "global_shortcuts", "clipboard"] }
 evdev = "0.13"
 libc = "0.2"
-keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
+# rt-default: our credential thread is outside tokio, where zbus can only connect with its own runtime.
+zbus-secret-service-keyring-store = { version = "2.1", default-features = false, features = ["rt-default", "crypto-rust"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Already pulled in by arboard/enigo; used to spot password-manager clipboard hints on X11.
-x11rb = "0.14"
+x11rb = { version = "0.14", features = ["randr"] }
 # Already pulled in by ashpd; used for KWin window geometry on KDE Wayland reopen.
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 
@@ -47,7 +49,7 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 windows = { version = "0.101", default-features = false, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
 interprocess = "2.4"
 tray-icon = { version = "0.29", default-features = false }
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows-native-keyring-store = "1.1"
 # SChannel instead of rustls keeps the exe small.
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 clipboard-master = "4.1"

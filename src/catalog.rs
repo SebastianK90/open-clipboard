@@ -1,5 +1,6 @@
 //! Emoji, kaomoji and symbols, searchable together. Emoji the installed emoji font
 //! can't draw are hidden, so the panel never shows empty boxes.
+use crate::i18n::fold;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -13,8 +14,10 @@ pub enum Kind {
 pub struct Entry {
     pub text: &'static str,
     pub kind: Kind,
-    /// Lower-case search words.
+    /// Folded search words (see `i18n::fold`).
     pub keywords: String,
+    /// Folded names in all UI languages, tab-separated in the order of `i18n::CODES`.
+    names: String,
     /// Group index within its kind (emoji group, symbol category, ...).
     pub group: usize,
     pub emoji: Option<&'static emojis::Emoji>,
@@ -36,9 +39,14 @@ impl Entry {
         }
     }
 
-    /// Every query word must start one of the keywords ("cat" finds "cat face", not "application").
+    /// Every query word must start one of the keywords ("cat" finds "cat face", not "application")
+    /// or a word of the name in the UI language. `words` are folded.
     pub fn matches(&self, words: &[String]) -> bool {
-        words.iter().all(|w| self.keywords.split_whitespace().any(|k| k.starts_with(w.as_str())) || self.text == w)
+        let name = self.names.split('\t').nth(lang()).unwrap_or_default();
+        // Japanese has no spaces between words.
+        let anywhere = crate::i18n::code() == "ja";
+        let in_name = |w: &str| name.match_indices(w).any(|(i, _)| anywhere || !name[..i].ends_with(char::is_alphanumeric));
+        words.iter().all(|w| self.keywords.split_whitespace().any(|k| k.starts_with(w.as_str())) || in_name(w) || self.text == w)
     }
 }
 
@@ -605,7 +613,7 @@ fn parse_blocks(src: &'static str, sep: char, kind: Kind, out: &mut Vec<Entry>) 
     for (group, block) in src.split("\n\n").enumerate() {
         for line in block.lines().filter(|l| !l.trim().is_empty()) {
             let (text, kw) = line.split_once(sep).unwrap_or((line, ""));
-            out.push(Entry { text, kind, keywords: kw.to_lowercase(), group, emoji: None });
+            out.push(Entry { text, kind, keywords: fold(kw), names: folded_names(text), group, emoji: None });
         }
     }
 }
@@ -613,8 +621,12 @@ fn parse_blocks(src: &'static str, sep: char, kind: Kind, out: &mut Vec<Entry>) 
 /// Emoji names from Unicode CLDR: "emoji<TAB>de<TAB>en<TAB>cs<TAB>fr<TAB>it<TAB>ja<TAB>tr<TAB>es", keys without U+FE0F.
 const EMOJI_NAMES: &str = include_str!("emoji_names.tsv");
 
-/// The emoji's name in the UI language (shown as tooltip, like Win+.).
-pub fn name(text: &str) -> Option<&'static str> {
+fn lang() -> usize {
+    crate::i18n::CODES.iter().position(|c| *c == crate::i18n::code()).unwrap_or(1)
+}
+
+/// The names in all UI languages, in the order of `i18n::CODES`.
+fn names(text: &str) -> Option<&'static Vec<&'static str>> {
     static NAMES: OnceLock<std::collections::HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
         EMOJI_NAMES
@@ -625,14 +637,22 @@ pub fn name(text: &str) -> Option<&'static str> {
             })
             .collect()
     });
-    let lang = crate::i18n::CODES.iter().position(|c| *c == crate::i18n::code()).unwrap_or(1);
     let key: String = text.chars().filter(|c| *c != '\u{FE0F}').collect();
-    names.get(key.as_str()).and_then(|v| v.get(lang)).copied()
+    names.get(key.as_str())
+}
+
+fn folded_names(text: &str) -> String {
+    names(text).map(|v| fold(&v.join("\t"))).unwrap_or_default()
+}
+
+/// The emoji's name in the UI language (shown as tooltip, like Win+.).
+pub fn name(text: &str) -> Option<&'static str> {
+    names(text).and_then(|v| v.get(lang())).copied()
 }
 
 fn keywords(e: Option<&emojis::Emoji>) -> String {
     let Some(e) = e else { return String::new() };
-    let mut k = e.name().to_lowercase();
+    let mut k = fold(e.name());
     for s in e.shortcodes() {
         k.push(' ');
         k.push_str(&s.replace('_', " "));
@@ -650,7 +670,7 @@ fn build() -> Catalog {
             let e = emojis::get(text).or_else(|| emojis::get(text.trim_end_matches('\u{FE0F}')));
             seen.insert(e.map_or(text, |e| e.as_str()));
             if cov.can_draw(text, e) {
-                entries.push(Entry { text, kind: Kind::Emoji, keywords: keywords(e), group, emoji: e });
+                entries.push(Entry { text, kind: Kind::Emoji, keywords: keywords(e), names: folded_names(text), group, emoji: e });
             }
         }
     }
@@ -661,7 +681,7 @@ fn build() -> Catalog {
             continue;
         }
         let group = if flag { FLAGS } else { SEARCH_ONLY };
-        entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords: keywords(Some(e)), group, emoji: Some(e) });
+        entries.push(Entry { text: e.as_str(), kind: Kind::Emoji, keywords: keywords(Some(e)), names: folded_names(e.as_str()), group, emoji: Some(e) });
     }
     parse_blocks(KAOMOJI, '\t', Kind::Kaomoji, &mut entries);
     parse_blocks(SYMBOLS, '\t', Kind::Symbol, &mut entries);
@@ -736,6 +756,36 @@ mod tests {
         if let Some(w) = wave {
             assert_ne!(w.with_tone(3), "👋");
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    #[test]
+    fn emoji_are_found_by_their_name_in_the_ui_language() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let c = super::build();
+        for (lang, query, text) in [
+            ("de", "Deutschland", "🇩🇪"),
+            ("de", "rotes herz", "❤️"),
+            ("tr", "kalp", "❤️"),
+            ("tr", "isviçre", "🇨🇭"),
+            ("tr", "İSVİÇRE", "🇨🇭"),
+            ("tr", "KIRMIZI", "❤️"),
+            ("fr", "étoile", "⭐"),
+            ("ja", "ハート", "❤️"),
+            ("ja", "heart", "❤️"),
+        ] {
+            crate::i18n::set(lang);
+            let words: Vec<String> = super::fold(query).split_whitespace().map(str::to_owned).collect();
+            let entry = c.entries.iter().find(|e| super::name(e.text) == super::name(text)).expect(text);
+            assert!(entry.matches(&words), "{lang}: {query}");
+        }
+        crate::i18n::set("de");
+        let red_heart = c.entries.iter().find(|e| super::name(e.text) == Some("rotes Herz")).unwrap();
+        assert!(!red_heart.matches(&["erz".into()]), "only the start of a word counts");
+        assert!(!red_heart.matches(&["kalp".into()]), "other languages don't match");
+        crate::i18n::set("en");
     }
 }
 
