@@ -119,7 +119,7 @@ impl ksni::Tray for LinuxTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip { title: version_label(), ..Default::default() }
     }
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _token: Option<String>) {
         events::send(AppEvent::Toggle(Panel::Clipboard));
     }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -129,7 +129,7 @@ impl ksni::Tray for LinuxTray {
             if id == "quit" {
                 items.push(ksni::MenuItem::Separator);
             }
-            items.push(StandardItem { label, activate: Box::new(move |_: &mut Self| on_menu(id)), ..Default::default() }.into());
+            items.push(StandardItem { label, activate: Box::new(move |_: &mut Self, _| on_menu(id)), ..Default::default() }.into());
         }
         items
     }
