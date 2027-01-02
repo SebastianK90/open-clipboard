@@ -25,7 +25,7 @@ version = "0.6"
 # Windows draws icons with its system icon font and gets images as bitmaps, so SVG, X11/Wayland and JPEG/BMP are Linux-only.
 iced = { version = "0.14", default-features = false, features = ["svg", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "bmp"] }
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = { version = "0.4", features = ["blocking"] }
 clipboard-master = "4.1"
 enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
 global-hotkey = "0.11"
